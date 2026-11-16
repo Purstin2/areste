@@ -68,10 +68,11 @@ export async function analyzeReference(file: Blob, onProgress?: (p: number) => v
     });
     const minutes = Math.max(0.25, span / 60);
 
-    // 2) four frames for the vision model
-    const big = new CanvasSink(track, { width: info.width >= info.height ? 640 : 360, poolSize: 1 });
+    // 2) three frames for the vision model (its limit)
+    // small frames: the free vision model counts every pixel against a tight token budget
+    const big = new CanvasSink(track, { width: info.width >= info.height ? 448 : 252, poolSize: 1 });
     const frames: string[] = [];
-    for (const f of [0.12, 0.35, 0.6, 0.85]) {
+    for (const f of [0.18, 0.5, 0.82]) {
       const wc = await big.getCanvas(span * f);
       if (wc) frames.push(await toJpeg(wc.canvas as OffscreenCanvas));
     }

@@ -128,7 +128,9 @@ export async function visionJSON<T>(opts: { system: string; prompt: string; imag
       if (!(e instanceof Anthropic.APIError && env.groqKey)) throw e;
     }
   }
-  const content = [{ type: "text", text: `${opts.prompt}\n\nResponda SOMENTE com JSON válido seguindo este schema: ${JSON.stringify(opts.schema)}` }, ...opts.images.map((url) => ({ type: "image_url", image_url: { url } }))];
+  // only the key names: a full JSON schema costs tokens the free tier doesn't have
+  const keys = Object.keys((opts.schema.properties as Record<string, unknown>) ?? {}).join(", ");
+  const content = [{ type: "text", text: `${opts.prompt}\n\nResponda SOMENTE com um objeto JSON com as chaves: ${keys}.` }, ...opts.images.map((url) => ({ type: "image_url", image_url: { url } }))];
   const text = await groqChat({
     model: GROQ_VISION,
     temperature: 0.2,

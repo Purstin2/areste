@@ -55,27 +55,25 @@ export async function POST(req: Request) {
   if (!(await getSession())) return NextResponse.json({ error: "Não autenticado" }, { status: 401 });
   if (!visionProvider()) return NextResponse.json({ error: "IA não configurada", code: "no_key" }, { status: 503 });
   const body = (await req.json().catch(() => null)) as { frames?: string[]; cutsPerMinute?: number; avgShot?: number; motion?: number; vertical?: boolean } | null;
-  const frames = (body?.frames ?? []).filter((f) => typeof f === "string" && f.startsWith("data:image/") && f.length < 400_000).slice(0, 4);
+  const frames = (body?.frames ?? []).filter((f) => typeof f === "string" && f.startsWith("data:image/") && f.length < 400_000).slice(0, 3); // the free vision model accepts at most 3 images
   if (!frames.length) return NextResponse.json({ error: "Envie quadros do vídeo" }, { status: 400 });
   const cpm = Math.max(0, Number(body?.cutsPerMinute) || 0);
 
-  const styles = CAPTION_STYLES.map((s) => `${s.id} (${s.name}, ${s.tag}, fonte ${s.font}${s.uppercase ? ", caixa alta" : ""}, destaque ${s.active.kind} ${s.active.color})`).join("; ");
-  const presets = EDIT_PRESETS.map((p) => `${p.id}: ${p.description}`).join("; ");
-  const prompt = `Estes são 4 quadros de um vídeo curto de referência que o criador quer imitar.
+  // compact lists: the free vision model allows ~7k input tokens per minute, images included
+  const byTag = new Map<string, string[]>();
+  for (const st of CAPTION_STYLES) byTag.set(st.tag, [...(byTag.get(st.tag) ?? []), st.id]);
+  const styles = [...byTag].map(([tag, ids]) => `${tag}: ${ids.join(", ")}`).join(" | ");
+  const presets = EDIT_PRESETS.map((p) => p.id).join(", ");
+  const prompt = `Estes são ${frames.length} quadros de um vídeo curto de referência que o criador quer imitar.
 Medidas do vídeo: ${cpm} cortes por minuto, plano médio de ${body?.avgShot ?? "?"} s, movimento ${body?.motion ?? "?"} (0 a 1), formato ${body?.vertical ? "vertical" : "horizontal"}.
 
-Escolha a configuração do Clipo que mais se parece com a edição desse vídeo:
-- captionStyle: o id do estilo de legenda mais parecido com a legenda que aparece nos quadros (fonte, cor, contorno, caixa, destaque). Lista: ${styles}
-- preset: o id da receita de edição mais próxima. Lista: ${presets}
-- zoomMode: off, punch (zoom a cada frase), emphasis (soco de zoom), push (aproximação lenta), mix.
-- transition: none, flash, zoom, whip, glitch, fade — vídeos com muitos cortes por minuto costumam usar flash/zoom/whip.
-- filter: a cor do vídeo (natural, vibrante, quente, frio, cinema, pb, retro, drama).
-- hookStyle: como o título/gancho aparece na tela (card, banner, sticker, neon, minimal).
-- sfx: off, suave, viral ou gamer.
-- captionPosition: onde fica a legenda.
-- wordsPerPage: quantas palavras aparecem por vez na legenda (1 a 6).
-- uppercase, emojis, keywordHighlight: o que você vê nos quadros.
-- summary: uma frase em português do Brasil explicando o estilo que você reconheceu.`;
+Escolha a configuração do Clipo mais parecida com a edição desse vídeo:
+- captionStyle: id do estilo de legenda mais parecido (por grupo): ${styles}
+- preset: ${presets}
+- zoomMode: off, punch, emphasis, push, mix. transition: none, flash, zoom, whip, glitch, fade (muitos cortes/min = flash, zoom ou whip).
+- filter: natural, vibrante, quente, frio, cinema, pb, retro, drama. hookStyle: card, banner, sticker, neon, minimal. sfx: off, suave, viral, gamer.
+- captionPosition: top, middle ou bottom. wordsPerPage: 1 a 6. uppercase, emojis, keywordHighlight: o que aparece nos quadros.
+- summary: uma frase em português do Brasil descrevendo o estilo.`;
 
   try {
     const out = await visionJSON<Partial<Out>>({
@@ -112,7 +110,8 @@ Escolha a configuração do Clipo que mais se parece com a edição desse vídeo
     };
     return NextResponse.json({ provider: visionProvider()?.label, style: result, measured: { cutsPerMinute: cpm, avgShot: body?.avgShot ?? null } });
   } catch (err) {
+    console.error("ai/style", err);
     const status = err instanceof LLMError ? err.status : 502;
-    return NextResponse.json({ error: err instanceof Error ? err.message : "Falha na IA" }, { status });
+    return NextResponse.json({ error: status === 429 ? "A IA está ocupada agora. Tente de novo em 1 minuto." : "A IA não conseguiu ler esse vídeo agora. Tente de novo." }, { status });
   }
 }
