@@ -1,0 +1,142 @@
+import "server-only";
+import { db } from "./db";
+import { env } from "./env";
+
+export type MemberStatus = "active" | "past_due" | "canceled" | "refunded" | "chargeback";
+
+export type MemberEvent = { at: string; event: string; status: MemberStatus; note?: string };
+
+export type Member = {
+  email: string;
+  name?: string;
+  phone?: string;
+  plan?: string;
+  status: MemberStatus;
+  source: "cakto" | "manual" | "admin" | "demo";
+  accessUntil?: string;
+  createdAt: string;
+  updatedAt: string;
+  history: MemberEvent[];
+};
+
+export type UserProfile = {
+  id: string;
+  email: string;
+  name: string;
+  picture?: string;
+  avatar?: string; // small data URL uploaded by the user
+  createdAt: string;
+  lastLoginAt: string;
+};
+
+export const normalizeEmail = (e: string) => e.trim().toLowerCase();
+
+export const STATUS_LABEL: Record<MemberStatus, string> = {
+  active: "Ativa",
+  past_due: "Em atraso",
+  canceled: "Cancelada",
+  refunded: "Reembolsada",
+  chargeback: "Chargeback",
+};
+
+export function hasAccess(m: Member | null, now = Date.now()) {
+  if (!m) return false;
+  if (m.status === "active") return true;
+  if (m.status === "past_due" && m.accessUntil) return Date.parse(m.accessUntil) > now;
+  return false;
+}
+
+export function denialReason(m: Member | null) {
+  if (!m) return "Não encontramos uma assinatura com este e-mail. Use o mesmo e-mail da compra.";
+  switch (m.status) {
+    case "refunded":
+      return "Esta assinatura foi reembolsada, então o acesso foi encerrado.";
+    case "chargeback":
+      return "Houve uma contestação no pagamento desta assinatura. Fale com o suporte.";
+    case "canceled":
+      return "Sua assinatura foi cancelada. Reative para voltar a usar o Clipo.";
+    case "past_due":
+      return "Seu pagamento está em atraso e o período de carência terminou. Regularize para voltar.";
+    default:
+      return "Acesso indisponível.";
+  }
+}
+
+export async function getMember(email: string) {
+  return db.get<Member>("members", normalizeEmail(email));
+}
+
+export async function listMembers() {
+  return db.list<Member>("members");
+}
+
+export async function setMemberStatus(
+  email: string,
+  status: MemberStatus,
+  event: string,
+  extra: Partial<Pick<Member, "name" | "phone" | "plan" | "source">> = {},
+  note?: string,
+) {
+  const id = normalizeEmail(email);
+  const now = new Date();
+  const prev = await db.get<Member>("members", id);
+  const member: Member = {
+    email: id,
+    name: extra.name ?? prev?.name,
+    phone: extra.phone ?? prev?.phone,
+    plan: extra.plan ?? prev?.plan,
+    source: extra.source ?? prev?.source ?? "manual",
+    status,
+    accessUntil:
+      status === "past_due"
+        ? new Date(now.getTime() + env.graceDays * 86_400_000).toISOString()
+        : prev?.accessUntil,
+    createdAt: prev?.createdAt ?? now.toISOString(),
+    updatedAt: now.toISOString(),
+    history: [{ at: now.toISOString(), event, status, note }, ...(prev?.history ?? [])].slice(0, 50),
+  };
+  await db.put("members", id, member);
+  return member;
+}
+
+/** Resolve whether an e-mail may enter, creating admin members on the fly. */
+export async function resolveAccess(email: string, name?: string) {
+  const id = normalizeEmail(email);
+  if (env.adminEmails.includes(id)) {
+    let m = await getMember(id);
+    if (!m || m.status !== "active") m = await setMemberStatus(id, "active", "admin_bootstrap", { name, source: "admin" });
+    return { ok: true as const, role: "admin" as const, member: m };
+  }
+  const m = await getMember(id);
+  if (hasAccess(m)) return { ok: true as const, role: "member" as const, member: m! };
+  return { ok: false as const, reason: denialReason(m), status: m?.status ?? null };
+}
+
+export async function touchUser(input: { email: string; name?: string; picture?: string }) {
+  const id = normalizeEmail(input.email);
+  const prev = await db.get<UserProfile>("users", id);
+  const now = new Date().toISOString();
+  const user: UserProfile = {
+    id,
+    email: id,
+    name: prev?.name || input.name || id.split("@")[0],
+    picture: input.picture ?? prev?.picture,
+    avatar: prev?.avatar,
+    createdAt: prev?.createdAt ?? now,
+    lastLoginAt: now,
+  };
+  await db.put("users", id, user);
+  return user;
+}
+
+export async function getUser(id: string) {
+  return db.get<UserProfile>("users", normalizeEmail(id));
+}
+
+export async function updateUser(id: string, patch: Partial<Pick<UserProfile, "name" | "avatar" | "email">>) {
+  const prev = await getUser(id);
+  if (!prev) return null;
+  const next = { ...prev, ...patch };
+  await db.put("users", prev.id, next);
+  return next;
+}

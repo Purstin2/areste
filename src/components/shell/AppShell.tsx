@@ -1,0 +1,340 @@
+"use client";
+
+import Link from "next/link";
+import { usePathname } from "next/navigation";
+import { useEffect, useState } from "react";
+import { AnimatePresence, motion } from "motion/react";
+import {
+  DotsThreeOutline,
+  FilmStrip,
+  Flask,
+  House,
+  Moon,
+  Plus,
+  SignOut,
+  SquaresFour,
+  Sun,
+  X,
+} from "@phosphor-icons/react";
+import { Logo, LogoMark } from "@/components/brand/Logo";
+import { Avatar } from "@/components/ui/Avatar";
+import { ToastProvider } from "@/components/ui/Toast";
+import type { Role } from "@/lib/jwt";
+import { cn } from "@/lib/utils";
+import { NAV, isActive } from "./nav";
+
+export type ShellUser = { name: string; email: string; avatar?: string; role: Role };
+
+function useTheme() {
+  const [theme, setTheme] = useState<"dark" | "light">("dark");
+  useEffect(() => {
+    setTheme(document.documentElement.dataset.theme === "light" ? "light" : "dark");
+  }, []);
+  const toggle = () => {
+    const next = theme === "dark" ? "light" : "dark";
+    setTheme(next);
+    document.documentElement.dataset.theme = next;
+    try {
+      localStorage.setItem("clipo-theme", next);
+    } catch {}
+  };
+  return { theme, toggle };
+}
+
+function logout() {
+  fetch("/api/auth/logout", { method: "POST" }).finally(() => window.location.assign("/login"));
+}
+
+export function AppShell({ user, children }: { user: ShellUser; children: React.ReactNode }) {
+  const pathname = usePathname();
+  const { theme, toggle } = useTheme();
+  const [moreOpen, setMoreOpen] = useState(false);
+  const immersive = pathname.startsWith("/studio");
+
+  useEffect(() => setMoreOpen(false), [pathname]);
+
+  const items = NAV.map((s) => ({ ...s, items: s.items.filter((i) => !i.roles || i.roles.includes(user.role)) }));
+
+  return (
+    <ToastProvider>
+      <div className="min-h-dvh lg:grid lg:grid-cols-[268px_1fr] md:grid md:grid-cols-[76px_1fr]">
+        {/* ---------- desktop sidebar ---------- */}
+        <aside className="sticky top-0 hidden h-dvh flex-col border-r border-line bg-bg-2 lg:flex">
+          <div className="flex h-[72px] items-center px-6">
+            <Link href="/dashboard" aria-label="Clipo — início">
+              <Logo />
+            </Link>
+          </div>
+
+          <div className="px-4">
+            <Link href="/criar" className="btn btn-primary w-full justify-between pl-4 pr-2">
+              <span className="flex items-center gap-2">
+                <Plus weight="bold" className="size-4" /> Novo projeto
+              </span>
+              <span className="rounded-full bg-black/15 px-2 py-0.5 font-mono text-[11px]">N</span>
+            </Link>
+          </div>
+
+          <nav className="mt-5 flex-1 space-y-6 overflow-y-auto px-3 pb-4 no-scrollbar">
+            {items.map((section) => (
+              <div key={section.section}>
+                <p className="eyebrow mb-2 px-3 text-ink-4">{section.section}</p>
+                <ul className="space-y-0.5">
+                  {section.items.map((item) => {
+                    const active = isActive(pathname, item.href);
+                    const Icon = item.icon;
+                    return (
+                      <li key={item.href}>
+                        <Link
+                          href={item.href}
+                          className={cn(
+                            "group relative flex h-10 items-center gap-3 rounded-xl px-3 text-[0.9375rem] font-medium transition-colors",
+                            active ? "text-ink" : "text-ink-3 hover:text-ink",
+                          )}
+                        >
+                          {active && (
+                            <motion.span
+                              layoutId="nav-pill"
+                              className="absolute inset-0 rounded-xl bg-surface-2 ring-1 ring-line-2"
+                              transition={{ type: "spring", stiffness: 500, damping: 38 }}
+                            />
+                          )}
+                          <Icon weight={active ? "fill" : "regular"} className={cn("relative size-[19px]", active && "text-accent")} />
+                          <span className="relative flex-1 truncate">{item.label}</span>
+                          {item.badge && (
+                            <span className="relative rounded-full bg-butter px-1.5 py-px text-[10px] font-bold uppercase tracking-wide text-[#120d07]">
+                              {item.badge}
+                            </span>
+                          )}
+                        </Link>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            ))}
+          </nav>
+
+          <div className="space-y-3 border-t border-line p-4">
+            <UsageCard />
+            <div className="flex items-center gap-3 rounded-2xl p-1.5">
+              <Avatar name={user.name} src={user.avatar} size={38} />
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-sm font-semibold text-ink">{user.name}</p>
+                <p className="truncate text-xs text-ink-4">{user.role === "demo" ? "Conta de demonstração" : user.email}</p>
+              </div>
+              <button type="button" onClick={toggle} className="btn btn-soft btn-icon btn-sm" aria-label="Alternar tema">
+                {theme === "dark" ? <Sun className="size-4" /> : <Moon className="size-4" />}
+              </button>
+              <button type="button" onClick={logout} className="btn btn-soft btn-icon btn-sm" aria-label="Sair">
+                <SignOut className="size-4" />
+              </button>
+            </div>
+          </div>
+        </aside>
+
+        {/* ---------- tablet rail ---------- */}
+        <aside className="sticky top-0 hidden h-dvh flex-col items-center gap-2 border-r border-line bg-bg-2 py-4 md:flex lg:hidden">
+          <Link href="/dashboard" className="mb-3" aria-label="Clipo — início">
+            <LogoMark size={32} />
+          </Link>
+          <Link href="/criar" className="btn btn-primary btn-icon mb-3" aria-label="Novo projeto">
+            <Plus weight="bold" className="size-5" />
+          </Link>
+          {items.flatMap((s) => s.items).map((item) => {
+            const active = isActive(pathname, item.href);
+            const Icon = item.icon;
+            return (
+              <Link
+                key={item.href}
+                href={item.href}
+                title={item.label}
+                className={cn(
+                  "relative grid size-11 place-items-center rounded-xl transition-colors",
+                  active ? "text-accent" : "text-ink-3 hover:bg-surface-2 hover:text-ink",
+                )}
+              >
+                {active && (
+                  <motion.span layoutId="rail-pill" className="absolute inset-0 rounded-xl bg-surface-2 ring-1 ring-line-2" />
+                )}
+                <Icon weight={active ? "fill" : "regular"} className="relative size-[21px]" />
+              </Link>
+            );
+          })}
+          <div className="mt-auto flex flex-col items-center gap-2">
+            <button type="button" onClick={toggle} className="btn btn-soft btn-icon" aria-label="Alternar tema">
+              {theme === "dark" ? <Sun className="size-4" /> : <Moon className="size-4" />}
+            </button>
+            <Avatar name={user.name} src={user.avatar} size={36} />
+          </div>
+        </aside>
+
+        {/* ---------- content ---------- */}
+        <div className="relative min-w-0">
+          {/* mobile top bar */}
+          {!immersive && (
+            <header className="sticky top-0 z-40 flex h-14 items-center justify-between border-b border-line bg-bg/80 px-4 pt-[env(safe-area-inset-top)] backdrop-blur-xl md:hidden">
+              <Link href="/dashboard">
+                <Logo size={24} className="[&>span:last-child]:text-[1.25rem]" />
+              </Link>
+              <div className="flex items-center gap-2">
+                <button type="button" onClick={toggle} className="btn btn-soft btn-icon btn-sm" aria-label="Alternar tema">
+                  {theme === "dark" ? <Sun className="size-4" /> : <Moon className="size-4" />}
+                </button>
+                <Link href="/configuracoes" aria-label="Perfil">
+                  <Avatar name={user.name} src={user.avatar} size={32} />
+                </Link>
+              </div>
+            </header>
+          )}
+
+          <motion.main
+            key={pathname}
+            initial={{ opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.45, ease: [0.22, 1, 0.36, 1] }}
+            className={cn(!immersive && "pb-[calc(6rem+env(safe-area-inset-bottom))] md:pb-0")}
+          >
+            {children}
+          </motion.main>
+        </div>
+      </div>
+
+      {/* ---------- mobile tab bar ---------- */}
+      {!immersive && (
+        <nav className="fixed inset-x-0 bottom-0 z-50 border-t border-line bg-bg/85 pb-[env(safe-area-inset-bottom)] backdrop-blur-xl md:hidden">
+          <div className="mx-auto grid h-16 max-w-md grid-cols-5 items-center px-2">
+            <TabLink href="/dashboard" label="Início" icon={House} pathname={pathname} />
+            <TabLink href="/projetos" label="Projetos" icon={FilmStrip} pathname={pathname} />
+            <div className="grid place-items-center">
+              <Link
+                href="/criar"
+                aria-label="Novo projeto"
+                className="grid size-14 -translate-y-4 place-items-center rounded-[20px] bg-accent text-accent-ink shadow-[0_14px_30px_-10px_var(--accent)] ring-4 ring-bg transition-transform active:scale-95"
+              >
+                <Plus weight="bold" className="size-6" />
+              </Link>
+            </div>
+            <TabLink href="/laboratorio" label="Ganchos" icon={Flask} pathname={pathname} />
+            <button
+              type="button"
+              onClick={() => setMoreOpen(true)}
+              className="flex flex-col items-center gap-1 text-[11px] font-medium text-ink-3"
+            >
+              <DotsThreeOutline weight="fill" className="size-6" />
+              Mais
+            </button>
+          </div>
+        </nav>
+      )}
+
+      <AnimatePresence>
+        {moreOpen && (
+          <>
+            <motion.div
+              className="fixed inset-0 z-[60] bg-black/50 backdrop-blur-sm md:hidden"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setMoreOpen(false)}
+            />
+            <motion.div
+              className="fixed inset-x-0 bottom-0 z-[61] rounded-t-[28px] border-t border-line-2 bg-surface p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] md:hidden"
+              initial={{ y: "100%" }}
+              animate={{ y: 0 }}
+              exit={{ y: "100%" }}
+              transition={{ type: "spring", stiffness: 380, damping: 36 }}
+              drag="y"
+              dragConstraints={{ top: 0, bottom: 0 }}
+              dragElastic={{ top: 0, bottom: 0.6 }}
+              onDragEnd={(_, info) => {
+                if (info.offset.y > 80) setMoreOpen(false);
+              }}
+            >
+              <div className="mx-auto mb-4 h-1.5 w-10 rounded-full bg-line-3" />
+              <div className="mb-4 flex items-center gap-3">
+                <Avatar name={user.name} src={user.avatar} size={44} />
+                <div className="min-w-0 flex-1">
+                  <p className="truncate font-semibold">{user.name}</p>
+                  <p className="truncate text-xs text-ink-3">{user.email}</p>
+                </div>
+                <button type="button" className="btn btn-soft btn-icon btn-sm" onClick={() => setMoreOpen(false)} aria-label="Fechar">
+                  <X className="size-4" />
+                </button>
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                {items
+                  .flatMap((s) => s.items)
+                  .map((item) => {
+                    const Icon = item.icon;
+                    const active = isActive(pathname, item.href);
+                    return (
+                      <Link
+                        key={item.href}
+                        href={item.href}
+                        className={cn(
+                          "flex flex-col items-center gap-2 rounded-2xl border p-3 text-center text-xs font-medium",
+                          active ? "border-accent/40 bg-accent-soft text-ink" : "border-line bg-surface-2 text-ink-2",
+                        )}
+                      >
+                        <Icon weight={active ? "fill" : "regular"} className={cn("size-6", active && "text-accent")} />
+                        {item.label}
+                      </Link>
+                    );
+                  })}
+              </div>
+              <div className="mt-4 grid grid-cols-2 gap-2">
+                <button type="button" onClick={toggle} className="btn btn-soft">
+                  {theme === "dark" ? <Sun className="size-4" /> : <Moon className="size-4" />} Tema {theme === "dark" ? "claro" : "escuro"}
+                </button>
+                <button type="button" onClick={logout} className="btn btn-ghost">
+                  <SignOut className="size-4" /> Sair
+                </button>
+              </div>
+            </motion.div>
+          </>
+        )}
+      </AnimatePresence>
+    </ToastProvider>
+  );
+}
+
+function TabLink({
+  href,
+  label,
+  icon: Icon,
+  pathname,
+}: {
+  href: string;
+  label: string;
+  icon: typeof SquaresFour;
+  pathname: string;
+}) {
+  const active = isActive(pathname, href);
+  return (
+    <Link href={href} className={cn("relative flex flex-col items-center gap-1 text-[11px] font-medium", active ? "text-ink" : "text-ink-3")}>
+      <Icon weight={active ? "fill" : "regular"} className={cn("size-6", active && "text-accent")} />
+      {label}
+      {active && <motion.span layoutId="tab-dot" className="absolute -bottom-1.5 size-1 rounded-full bg-accent" />}
+    </Link>
+  );
+}
+
+function UsageCard() {
+  const used = 3.2;
+  const total = 10;
+  return (
+    <Link href="/planos" className="block rounded-2xl border border-line bg-surface p-3.5 transition-colors hover:border-line-2">
+      <div className="flex items-center justify-between">
+        <span className="text-xs font-semibold text-ink-2">Plano Criador</span>
+        <span className="font-mono text-[11px] text-ink-3">
+          {used.toLocaleString("pt-BR")}h / {total}h
+        </span>
+      </div>
+      <div className="mt-2.5 h-1.5 overflow-hidden rounded-full bg-surface-3">
+        <div className="h-full rounded-full bg-gradient-to-r from-accent to-butter" style={{ width: `${(used / total) * 100}%` }} />
+      </div>
+      <p className="mt-2 text-[11px] text-ink-4">Renova em 12 dias · minutos de vídeo processado</p>
+    </Link>
+  );
+}
