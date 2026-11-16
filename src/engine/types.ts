@@ -80,7 +80,7 @@ export type Project = {
   fillers: number[]; // indexes of filler words
   retakes: Range[]; // ranges of repeated takes (to remove)
   clips: Clip[];
-  transcriptSource: "whisper" | "none";
+  transcriptSource: "whisper" | "local" | "none";
   thumb?: string; // small jpeg data url
 };
 

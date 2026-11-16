@@ -5,6 +5,7 @@ import { trackFaces } from "./face";
 import { findClips, findClipsBySilence } from "./hooks";
 import { extractAudio, poster, probe } from "./media";
 import { persistStorage, saveFile, saveProject } from "./store";
+import { transcribeLocally } from "./localTranscribe";
 import { transcribe, TranscriptionUnavailable } from "./transcribe";
 import { defaultEdits, type Project, type ProjectSettings } from "./types";
 
@@ -75,7 +76,21 @@ export async function processVideo(file: File, settings: ProjectSettings, onProg
       project.transcriptSource = "whisper";
     } catch (err) {
       if (!(err instanceof TranscriptionUnavailable)) throw err;
-      onProgress({ stage: "transcribe", progress: 1, detail: "transcrição indisponível — cortando pelas pausas" });
+      // no API key: transcribe on the device itself (Whisper in a Web Worker)
+      try {
+        onProgress({ stage: "transcribe", progress: 0, detail: "transcrevendo no seu aparelho (Whisper)" });
+        project.words = await transcribeLocally(samples, settings.language, (stage, p) =>
+          onProgress({
+            stage: "transcribe",
+            progress: stage === "download" ? p * 0.25 : 0.25 + p * 0.75,
+            detail: stage === "download" ? `baixando o modelo de voz (só na 1ª vez) · ${Math.round(p * 100)}%` : `transcrevendo no seu aparelho · ${Math.round(p * 100)}%`,
+          }),
+        );
+        project.transcriptSource = "local";
+      } catch (localErr) {
+        console.warn("local transcription failed", localErr);
+        onProgress({ stage: "transcribe", progress: 1, detail: "transcrição indisponível — cortando pelas pausas" });
+      }
     }
 
     onProgress({ stage: "hooks", progress: 0.3 });

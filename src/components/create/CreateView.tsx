@@ -165,7 +165,7 @@ export function CreateView({ transcription, provider }: { transcription: boolean
               <div className="mx-auto mt-6 flex max-w-3xl gap-3 rounded-2xl border border-warning/30 bg-[color-mix(in_oklab,var(--warning)_10%,transparent)] p-4 text-sm">
                 <Warning weight="fill" className="mt-0.5 size-5 shrink-0 text-warning" />
                 <p className="text-ink-2">
-                  <strong className="text-ink">Transcrição ainda não configurada.</strong> Os cortes serão feitos pelas pausas da fala, sem legenda. Adicione a chave da Groq em Configurações → Integrações para liberar legendas e ganchos.
+                  <strong className="text-ink">Transcrição no próprio aparelho.</strong> Sem chave de API, o Clipo usa o Whisper direto no navegador — grátis e privado, porém mais lento (o modelo de ~80 MB baixa só na primeira vez). Com a chave da Groq fica bem mais rápido.
                 </p>
               </div>
             )}
@@ -378,7 +378,7 @@ export function CreateView({ transcription, provider }: { transcription: boolean
                     </button>
                     <p className="text-center text-xs text-ink-4">
                       {minutes ? `Usa ${minutes} min da sua franquia · ` : ""}
-                      {transcription ? `transcrição por ${provider}` : "sem transcrição"}
+                      {transcription ? `transcrição por ${provider}` : "transcrição no aparelho (Whisper)"}
                     </p>
                   </div>
                 </motion.aside>
