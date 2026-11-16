@@ -30,6 +30,7 @@ const mono = Spline_Sans_Mono({
 });
 
 export const metadata: Metadata = {
+  metadataBase: new URL(process.env.NEXT_PUBLIC_SITE_URL ?? "https://clipo-delta.vercel.app"),
   title: {
     default: "Clipo — seu vídeo bruto vira cortes que viralizam",
     template: "%s · Clipo",
