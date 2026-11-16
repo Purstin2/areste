@@ -76,7 +76,13 @@ export function StyleSwatch({ style, sample = "Seu gancho aqui" }: { style: Capt
 
 export function CaptionStylePicker({ value, onChange, compact = false }: { value: string; onChange: (id: string) => void; compact?: boolean }) {
   const [tag, setTag] = useState<"Todos" | CaptionTag>("Todos");
-  const list = CAPTION_STYLES.filter((s) => tag === "Todos" || s.tag === tag);
+  const [all, setAll] = useState(false);
+  const filtered = CAPTION_STYLES.filter((s) => tag === "Todos" || s.tag === tag);
+  // a long grid is hard to scan on a phone: show a first batch (always including the chosen one)
+  const cap = compact ? 10 : 16;
+  const head = filtered.slice(0, cap);
+  const chosen = filtered.find((s) => s.id === value);
+  const list = all || filtered.length <= cap ? filtered : chosen && !head.includes(chosen) ? [...head.slice(0, cap - 1), chosen] : head;
   return (
     <div className="min-w-0">
       <div className="mb-3 flex flex-wrap gap-1.5">
@@ -84,7 +90,10 @@ export function CaptionStylePicker({ value, onChange, compact = false }: { value
           <button
             key={t}
             type="button"
-            onClick={() => setTag(t)}
+            onClick={() => {
+              setTag(t);
+              setAll(false);
+            }}
             aria-pressed={tag === t}
             className={cn("chip h-7 cursor-pointer px-2.5 text-[12px] transition-colors", tag === t ? "border-transparent bg-ink text-bg" : "hover:border-line-3")}
           >
@@ -115,6 +124,11 @@ export function CaptionStylePicker({ value, onChange, compact = false }: { value
           );
         })}
       </div>
+      {!all && filtered.length > list.length && (
+        <button type="button" onClick={() => setAll(true)} className="btn btn-soft btn-sm mt-2 w-full">
+          Ver todos os {filtered.length} estilos
+        </button>
+      )}
     </div>
   );
 }

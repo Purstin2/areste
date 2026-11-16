@@ -28,18 +28,18 @@ export function ConnectionsView() {
   const router = useRouter();
   const search = useSearchParams();
   const [accounts, setAccounts] = useState<Account[] | null>(null);
-  const [state, setState] = useState<{ configured: boolean; demo: boolean; error?: string } | null>(null);
+  const [state, setState] = useState<{ configured: boolean; demo: boolean; error?: string; limit?: number | null; plan?: string } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     const r = await fetch("/api/social/accounts", { cache: "no-store" }).catch(() => null);
-    const j = (await r?.json().catch(() => null)) as { configured?: boolean; demo?: boolean; accounts?: Account[]; error?: string } | null;
+    const j = (await r?.json().catch(() => null)) as { configured?: boolean; demo?: boolean; accounts?: Account[]; error?: string; limit?: number | null; plan?: string } | null;
     if (!r?.ok) {
       setState({ configured: true, demo: false, error: j?.error ?? "Não consegui falar com as redes agora." });
       setAccounts([]);
       return;
     }
-    setState({ configured: !!j?.configured, demo: !!j?.demo });
+    setState({ configured: !!j?.configured, demo: !!j?.demo, limit: j?.limit, plan: j?.plan });
     setAccounts(j?.accounts ?? []);
   }, []);
 
@@ -92,7 +92,11 @@ export function ConnectionsView() {
       </header>
 
       <div className="mt-6 grid gap-3 sm:grid-cols-3">
-        <Stat icon={<CheckCircle weight="fill" className="size-5 text-mint" />} label="Contas conectadas" value={accounts === null ? "…" : String(total)} />
+        <Stat
+          icon={<CheckCircle weight="fill" className="size-5 text-mint" />}
+          label={state?.limit ? `Contas conectadas · plano ${state.plan}` : "Contas conectadas"}
+          value={accounts === null ? "…" : state?.limit ? `${total} de ${state.limit}` : String(total)}
+        />
         <Stat icon={<ShieldCheck weight="fill" className="size-5 text-accent" />} label="Login" value="OAuth oficial de cada rede" />
         <Stat icon={<LockKey weight="fill" className="size-5 text-butter" />} label="Acesso" value="só publicar e ler métricas" />
       </div>

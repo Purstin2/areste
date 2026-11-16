@@ -142,6 +142,14 @@
   from { background-position: -200% 0; }
   to { background-position: 200% 0; }
 }
+@keyframes kenburns {
+  from { transform: scale(1.02) translate3d(0, 0, 0); }
+  to { transform: scale(1.12) translate3d(-2%, -2%, 0); }
+}
+@keyframes progress {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(200%); }
+}
 @keyframes karaoke {
   0%, 18% { background-color: transparent; color: inherit; }
   22%, 44% { background-color: var(--butter); color: #120d07; }

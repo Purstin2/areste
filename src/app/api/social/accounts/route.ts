@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { env } from "@/lib/env";
+import { planById } from "@/lib/plans";
 import { getSession } from "@/lib/session";
+import { planOf } from "@/lib/usage";
 import { disconnect, listAccounts } from "@/lib/zernio";
 import { socialError, socialSession } from "../_shared";
 
@@ -9,7 +11,8 @@ export async function GET() {
   if (!session) return NextResponse.json({ error: "Não autenticado" }, { status: 401 });
   if (session.role === "demo" || !env.zernioKey) return NextResponse.json({ configured: Boolean(env.zernioKey), demo: session.role === "demo", accounts: [] });
   try {
-    return NextResponse.json({ configured: true, demo: false, accounts: await listAccounts(session.uid) });
+    const [accounts, plan] = await Promise.all([listAccounts(session.uid), planOf(session)]);
+    return NextResponse.json({ configured: true, demo: false, accounts, limit: plan.unlimited ? null : planById(plan.id).accounts, plan: planById(plan.id).name });
   } catch (err) {
     return socialError(err);
   }
