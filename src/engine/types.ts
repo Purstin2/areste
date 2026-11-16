@@ -128,6 +128,7 @@ export type Project = {
   faces: FaceSample[];
   fillers: number[]; // indexes of filler words
   retakes: Range[]; // ranges of repeated takes (to remove)
+  sceneCuts?: number[]; // cuts already present in the source (an edited video)
   clips: Clip[];
   transcriptSource: "whisper" | "local" | "none";
   aiProvider?: string;

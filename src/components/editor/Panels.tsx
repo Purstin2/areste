@@ -158,7 +158,9 @@ export function EditPanel({ edits, set, plan, duration }: { edits: ClipEdits; se
               <Segmented value={edits.pace} options={PACES} onChange={(v) => set({ pace: v })} />
               <p className="mt-1.5 text-[11px] text-ink-4">
                 {PACES.find((p) => p.id === edits.pace)?.hint}
-                {cpm !== null && ` · ${cpm} trocas de câmera por minuto (virais medem ~19)`}
+                {cpm !== null && ` · ${cpm} trocas de câmera por minuto`}
+                {plan && duration && plan.native > 0 ? ` + ${Math.round((plan.native / duration) * 60)} cortes que já vinham no vídeo` : ""}
+                {cpm !== null && " (virais: ~19 no total)"}
               </p>
             </div>
             <button type="button" onClick={() => set({ seed: Math.floor(Math.random() * 1e9) })} className="btn btn-soft btn-sm mt-3 w-full">
@@ -648,13 +650,17 @@ export function TrimPanel({ clip, set, onSplit, onSeekSource }: { clip: Clip; se
 
 type Voice = { id: string; name: string; description: string };
 
+type AiAudio = { enabled: boolean; voices: Voice[]; music: boolean; credits: { used: number; limit: number } | null };
+let aiAudioCache: Promise<AiAudio> | null = null;
+
 function useAiAudio() {
-  const [state, setState] = useState<{ enabled: boolean; voices: Voice[] } | null>(null);
+  const [state, setState] = useState<AiAudio | null>(null);
   useEffect(() => {
-    fetch("/api/ai/voice")
+    aiAudioCache ??= fetch("/api/ai/voice")
       .then((r) => r.json())
-      .then((j: { enabled?: boolean; voices?: Voice[] }) => setState({ enabled: !!j.enabled, voices: j.voices ?? [] }))
-      .catch(() => setState({ enabled: false, voices: [] }));
+      .then((j: Partial<AiAudio>) => ({ enabled: !!j.enabled, voices: j.voices ?? [], music: !!j.music, credits: j.credits ?? null }))
+      .catch(() => ({ enabled: false, voices: [], music: false, credits: null }));
+    void aiAudioCache.then(setState);
   }, []);
   return state;
 }
@@ -712,6 +718,11 @@ function NarrationSection({ clip, set }: { clip: Clip; set: SetEdits }) {
               </button>
             )}
           </div>
+          {ai.credits && (
+            <p className="mt-2 text-[11px] text-ink-4">
+              ElevenLabs: {ai.credits.used.toLocaleString("pt-BR")} de {ai.credits.limit.toLocaleString("pt-BR")} caracteres usados neste mês
+            </p>
+          )}
           {e.voice && (
             <>
               <p className="mt-2 text-[11px] text-ink-4">“{e.voice.text}” · {e.voice.duration.toFixed(1)} s · o áudio original abaixa enquanto a voz fala</p>
@@ -734,6 +745,12 @@ function AiMusicSection({ clip, set, duration }: { clip: Clip; set: SetEdits; du
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   if (!ai?.enabled) return null;
+  if (!ai.music)
+    return (
+      <Section title="Trilha original com IA" hint="A ElevenLabs compõe uma música exclusiva no clima do corte">
+        <p className="text-xs text-ink-3">Disponível quando a conta da ElevenLabs estiver num plano pago (a partir de US$ 6/mês). Enquanto isso, use as 8 trilhas do Clipo acima — também livres de direitos.</p>
+      </Section>
+    );
 
   async function compose() {
     setBusy(true);

@@ -173,12 +173,15 @@ export async function processVideo(
 
     if (settings.faceTracking && info.hasVideo && info.canDecodeVideo && project.clips.length) {
       try {
+        const cuts: number[] = [];
         project.faces = await trackFaces(
           file,
           project.clips.map((c) => ({ s: c.start, e: c.end })),
           2,
           (p) => onProgress({ stage: "faces", progress: p }),
+          cuts,
         );
+        project.sceneCuts = cuts;
       } catch (err) {
         console.warn("face tracking failed", err);
       }

@@ -52,7 +52,33 @@ const PT: Record<string, string> = {
   energetic: "enérgica",
   narration: "narração",
   conversational: "conversa",
+  classy: "elegante",
+  hyped: "empolgada",
+  upbeat: "animada",
+  smooth: "suave",
+  raspy: "rouca",
+  husky: "rouca",
+  soft: "suave",
+  chill: "tranquila",
+  serious: "séria",
+  authoritative: "firme",
+  mature: "madura",
+  articulate: "articulada",
+  sassy: "atrevida",
+  intense: "intensa",
+  relaxed: "relaxada",
 };
+
+let planCache: { at: number; tier: string; used: number; limit: number } | null = null;
+
+/** Plan of the ElevenLabs account (music needs a paid plan). */
+export async function accountPlan() {
+  if (planCache && Date.now() - planCache.at < 600_000) return planCache;
+  const r = await call("/v1/user/subscription");
+  const j = (await r.json()) as { tier?: string; character_count?: number; character_limit?: number };
+  planCache = { at: Date.now(), tier: j.tier ?? "free", used: j.character_count ?? 0, limit: j.character_limit ?? 0 };
+  return planCache;
+}
 
 type RawVoice = {
   voice_id: string;

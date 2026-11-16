@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { put } from "@vercel/blob";
-import { ElevenError, listVoices, mp3Seconds, speak } from "@/lib/eleven";
+import { accountPlan, ElevenError, listVoices, mp3Seconds, speak } from "@/lib/eleven";
 import { env } from "@/lib/env";
 import { userFolder } from "@/lib/folders";
 import { getSession } from "@/lib/session";
@@ -11,7 +11,8 @@ export async function GET() {
   if (!(await getSession())) return NextResponse.json({ error: "Não autenticado" }, { status: 401 });
   if (!env.elevenKey) return NextResponse.json({ enabled: false, voices: [] });
   try {
-    return NextResponse.json({ enabled: true, voices: await listVoices() });
+    const [voices, plan] = await Promise.all([listVoices(), accountPlan().catch(() => null)]);
+    return NextResponse.json({ enabled: true, voices, music: !!plan && plan.tier !== "free", credits: plan ? { used: plan.used, limit: plan.limit } : null });
   } catch (err) {
     return NextResponse.json({ enabled: false, voices: [], error: err instanceof Error ? err.message : "Falha" });
   }

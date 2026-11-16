@@ -8,7 +8,7 @@ const WASM = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3/wasm";
 const MODEL = "https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite";
 
 /** Detects the main face only inside the given ranges (the clips), `fps` times per second. */
-export async function trackFaces(file: Blob, ranges: Range[], fps = 2, onProgress?: (p: number) => void): Promise<FaceSample[]> {
+export async function trackFaces(file: Blob, ranges: Range[], fps = 2, onProgress?: (p: number) => void, sceneCuts?: number[]): Promise<FaceSample[]> {
   const { FaceDetector, FilesetResolver } = await import("@mediapipe/tasks-vision");
   const vision = await FilesetResolver.forVisionTasks(WASM);
   let detector: import("@mediapipe/tasks-vision").FaceDetector;
@@ -36,11 +36,30 @@ export async function trackFaces(file: Blob, ranges: Range[], fps = 2, onProgres
     for (const r of ranges) for (let t = r.s; t < r.e; t += 1 / fps) set.add(Math.round(t * 100) / 100);
     const times = [...set].sort((a, b) => a - b);
     let i = 0;
+    // the source's own cuts (an already edited video): a tiny histogram per sample
+    const tiny = typeof OffscreenCanvas !== "undefined" ? new OffscreenCanvas(32, 18) : null;
+    const tctx = tiny?.getContext("2d", { willReadFrequently: true }) ?? null;
+    let prevHist: Float32Array | null = null;
+    let prevT = -1;
     for await (const wc of sink.canvasesAtTimestamps(times)) {
       i++;
       if (wc) {
         const cw = wc.canvas.width;
         const ch = wc.canvas.height;
+        if (tctx && sceneCuts) {
+          tctx.drawImage(wc.canvas as CanvasImageSource, 0, 0, 32, 18);
+          const px = tctx.getImageData(0, 0, 32, 18).data;
+          const hist = new Float32Array(16);
+          for (let k = 0; k < px.length; k += 4) hist[Math.min(15, ((px[k] * 3 + px[k + 1] * 6 + px[k + 2]) / 10) >> 4)]++;
+          for (let k = 0; k < 16; k++) hist[k] /= 576;
+          if (prevHist && wc.timestamp - prevT < 1.2) {
+            let d = 0;
+            for (let k = 0; k < 16; k++) d += Math.abs(hist[k] - prevHist[k]);
+            if (d > 0.55) sceneCuts.push(Math.round(((wc.timestamp + prevT) / 2) * 100) / 100);
+          }
+          prevHist = hist;
+          prevT = wc.timestamp;
+        }
         const res = detector.detect(wc.canvas as HTMLCanvasElement);
         const best = (res.detections ?? [])
           .filter((d: import("@mediapipe/tasks-vision").Detection) => d.boundingBox)

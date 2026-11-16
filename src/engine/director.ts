@@ -23,12 +23,14 @@ export type Overlay =
   | { kind: "emoji"; t0: number; t1: number; char: string; side: 1 | -1 }
   | { kind: "flash"; t0: number; t1: number };
 export type Cue = { t: number; kind: SfxKind; gain: number };
-export type EditPlan = { shots: Shot[]; overlays: Overlay[]; cues: Cue[]; beats: number[] };
+export type EditPlan = { shots: Shot[]; overlays: Overlay[]; cues: Cue[]; beats: number[]; native: number };
 
+// Lognormal shot lengths: many quick changes and a few long holds, like the
+// reference set (median gap 1.8 s, mean ~3.1 s → ~19 changes per minute).
 const PACE: Record<Pace, { median: number; sigma: number; min: number; max: number; fx: number }> = {
-  calmo: { median: 2.9, sigma: 0.45, min: 1.4, max: 7, fx: 0.06 },
-  dinamico: { median: 1.85, sigma: 0.62, min: 0.75, max: 5.5, fx: 0.12 },
-  frenetico: { median: 1.3, sigma: 0.6, min: 0.5, max: 3.6, fx: 0.18 },
+  calmo: { median: 3.2, sigma: 0.6, min: 1.4, max: 8, fx: 0.06 },
+  dinamico: { median: 2.0, sigma: 0.8, min: 0.7, max: 7, fx: 0.12 },
+  frenetico: { median: 1.4, sigma: 0.75, min: 0.5, max: 4.5, fx: 0.18 },
 };
 
 /** Zoom factor of each framing, relative to the base crop around the face. */
@@ -73,6 +75,7 @@ export function planEdit(input: {
   wideOut: boolean;
   bpm: number | null;
   seed: number;
+  sceneCuts?: number[]; // the source's own cuts, in source time
 }): EditPlan {
   const { timeline, edits } = input;
   const dur = timeline.duration;
@@ -119,11 +122,11 @@ export function planEdit(input: {
   for (let i = 1; i < words.length; i++) {
     const a = words[i - 1];
     const b = words[i];
-    if (b.o0 - a.o1 < 0.03) continue;
     let strength = 1;
     if (/[.!?…]["”]?$/.test(a.text)) strength = 3;
     else if (/[,;:]$/.test(a.text) || b.o0 - a.o1 > 0.3) strength = 2;
-    let t = (a.o1 + b.o0) / 2;
+    // fast, continuous speech has no gaps between words: cut right where the next word starts
+    let t = b.o0 - a.o1 >= 0.03 ? (a.o1 + b.o0) / 2 : b.o0;
     const nb = nearBeat(t);
     if (nb !== null && nb > a.o1 - 0.04 && nb < b.o0 + 0.04) {
       t = nb;
@@ -156,8 +159,9 @@ export function planEdit(input: {
       }
     }
     if (!best) {
-      if (!words.length && target < dur - 0.5) {
-        bounds.push({ t: target, strength: 1, jump: false });
+      // nothing to snap to (music, silence, b-roll talk): cut on time
+      if (target < dur - 0.5) {
+        bounds.push({ t: target, strength: 0, jump: false });
         t = target;
         continue;
       }
@@ -165,6 +169,11 @@ export function planEdit(input: {
     }
     bounds.push({ t: best.t, strength: best.strength, jump: false });
     t = best.t;
+  }
+  // the source already cuts here: our camera stays put around those moments
+  const native = (input.sceneCuts ?? []).map((t) => timeline.toOutput(t)).filter((t): t is number => t !== null);
+  for (let k = bounds.length - 1; k >= 0; k--) {
+    if (!bounds[k].jump && native.some((n) => Math.abs(n - bounds[k].t) < pace.min + 0.3)) bounds.splice(k, 1);
   }
   bounds.sort((a, b) => a.t - b.t);
   const merged: typeof bounds = [];
@@ -325,7 +334,7 @@ export function planEdit(input: {
   }
   const cues: Cue[] = placed.sort((a, b) => a.t - b.t).map(({ t, kind, gain }) => ({ t, kind, gain }));
 
-  return { shots, overlays, cues, beats };
+  return { shots, overlays, cues, beats, native: native.filter((n) => n > 0 && n < dur).length };
 }
 
 function gauss(r: () => number) {

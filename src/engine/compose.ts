@@ -65,7 +65,7 @@ export function outputSize(format: Format, long = 1920) {
 }
 
 export function buildScene(
-  project: Pick<Project, "words" | "silences" | "retakes" | "fillers" | "settings" | "energy" | "faces" | "file">,
+  project: Pick<Project, "words" | "silences" | "retakes" | "fillers" | "settings" | "energy" | "faces" | "file" | "sceneCuts">,
   clip: Clip,
   cropX: (t: number) => number,
   fonts: Record<CaptionFont, string>,
@@ -115,6 +115,7 @@ export function buildScene(
         wideOut: e.format === "16:9" || e.format === "1:1",
         bpm: e.music.url ? (e.music.bpm ?? null) : trackBpm(e.music.track),
         seed: e.seed ?? 7,
+        sceneCuts: project.sceneCuts,
       })
     : null;
   const cues = plan ? plan.cues : eventsFor(e.sfx, sfx);
