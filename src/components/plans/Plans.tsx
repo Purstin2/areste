@@ -70,7 +70,7 @@ export function PlansGrid({ current, checkoutUrl }: { current?: string; checkout
               <span className="btn btn-soft mt-6 w-full">Seu plano atual</span>
             ) : (
               <a href={checkoutUrl || "#"} className={cn("btn mt-6 w-full", highlight ? "btn-primary" : "btn-ghost")}>
-                {current ? "Mudar para este plano" : "Assinar agora"}
+                {current ? "Mudar para este plano" : "Assinar pela Cakto"}
               </a>
             )}
           </div>
