@@ -20,6 +20,8 @@ import {
   UploadSimple,
 } from "@phosphor-icons/react";
 import { Heatmap } from "@/components/charts/Heatmap";
+import { useProjects } from "@/components/projects/useProjects";
+import { Tour } from "./Tour";
 import { LineChart } from "@/components/charts/LineChart";
 import { RelBars } from "@/components/charts/RelBars";
 import { Sparkline } from "@/components/charts/Sparkline";
@@ -156,6 +158,9 @@ function DashboardInner({ firstName }: { firstName: string }) {
       <motion.div variants={rise}>
         <Checklist />
       </motion.div>
+
+      <RecentProjects />
+      <Tour />
 
       {/* KPI row */}
       <motion.section variants={stagger} className="mt-6 grid grid-cols-2 gap-3 lg:grid-cols-4 lg:gap-4" aria-label="Indicadores">
@@ -422,7 +427,13 @@ const STEPS = [
 
 function Checklist() {
   const [open, setOpen] = useState(true);
-  const done = new Set<string>(["connect"]);
+  const { projects } = useProjects();
+  const done = new Set<string>();
+  try {
+    if (Object.keys(JSON.parse(localStorage.getItem("clipo-connections") ?? "{}")).length) done.add("connect");
+  } catch {}
+  if (projects?.length) done.add("upload");
+  if (projects?.some((p) => p.clips.some((c) => c.status === "scheduled" || c.status === "exported" || c.status === "published"))) done.add("publish");
   const progress = done.size / STEPS.length;
   return (
     <div className="mt-6 overflow-hidden rounded-[22px] border border-line bg-[linear-gradient(120deg,var(--surface)_0%,var(--surface)_55%,color-mix(in_oklab,var(--accent)_10%,var(--surface))_100%)]">
@@ -473,5 +484,43 @@ function Checklist() {
         </div>
       </div>
     </div>
+  );
+}
+
+function RecentProjects() {
+  const { projects } = useProjects();
+  if (!projects?.length) return null;
+  return (
+    <motion.section variants={rise} className="mt-6">
+      <div className="mb-3 flex items-end justify-between">
+        <h2 className="text-lg font-semibold tracking-[-0.02em]">Seus projetos recentes</h2>
+        <Link href="/projetos" className="text-sm font-medium text-ink-3 hover:text-ink">
+          Ver todos
+        </Link>
+      </div>
+      <ul className="no-scrollbar -mx-4 flex gap-3 overflow-x-auto px-4 pb-1 sm:mx-0 sm:px-0">
+        {projects.slice(0, 6).map((p) => {
+          const best = [...p.clips].sort((a, b) => b.score - a.score)[0];
+          return (
+            <li key={p.id} className="w-[260px] shrink-0">
+              <Link href={`/projetos/${p.id}`} className="card card-hover flex items-center gap-3 p-3">
+                {p.thumb ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={p.thumb} alt="" className="h-14 w-24 shrink-0 rounded-xl object-cover" />
+                ) : (
+                  <span className="h-14 w-24 shrink-0 rounded-xl bg-surface-2" />
+                )}
+                <span className="min-w-0">
+                  <span className="block truncate text-sm font-semibold">{p.name}</span>
+                  <span className="block text-xs text-ink-3">
+                    {p.clips.length} cortes{best ? ` · melhor nota ${best.score}` : ""}
+                  </span>
+                </span>
+              </Link>
+            </li>
+          );
+        })}
+      </ul>
+    </motion.section>
   );
 }
