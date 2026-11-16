@@ -29,14 +29,12 @@ export function summarize(data: Dataset, periodDays: number) {
   const end = daily[daily.length - 1];
   const startIdx = Math.max(0, daily.length - 1 - periodDays);
   const start = daily[startIdx];
-  const prevStart = daily[Math.max(0, startIdx - periodDays)];
   const cutoff = new Date(end.date).getTime() - periodDays * 86_400_000;
   const prevCutoff = cutoff - periodDays * 86_400_000;
 
   const sumF = (d: typeof end) => PLATFORM_LIST.reduce((s, p) => s + d.followers[p], 0);
   const followers = sumF(end);
   const followersGain = followers - sumF(start);
-  const prevGain = sumF(start) - sumF(prevStart);
 
   const inRange = (p: Post, a: number, b: number) => {
     const t = new Date(p.postedAt).getTime();
@@ -60,7 +58,7 @@ export function summarize(data: Dataset, periodDays: number) {
   return {
     followers,
     followersGain,
-    followersDelta: prevGain ? (followersGain - prevGain) / Math.abs(prevGain) : 0,
+    followersDelta: sumF(start) ? followersGain / sumF(start) : 0,
     views,
     viewsDelta: prevViews ? (views - prevViews) / prevViews : 0,
     engagement: engagement(posts),

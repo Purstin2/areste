@@ -1,0 +1,107 @@
+"use client";
+
+import { CanvasSink } from "mediabunny";
+import { openInput } from "./media";
+import type { FaceSample, Range } from "./types";
+
+const WASM = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3/wasm";
+const MODEL = "https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite";
+
+/** Detects the main face only inside the given ranges (the clips), `fps` times per second. */
+export async function trackFaces(file: Blob, ranges: Range[], fps = 2, onProgress?: (p: number) => void): Promise<FaceSample[]> {
+  const { FaceDetector, FilesetResolver } = await import("@mediapipe/tasks-vision");
+  const vision = await FilesetResolver.forVisionTasks(WASM);
+  let detector: import("@mediapipe/tasks-vision").FaceDetector;
+  try {
+    detector = await FaceDetector.createFromOptions(vision, {
+      baseOptions: { modelAssetPath: MODEL, delegate: "GPU" },
+      runningMode: "IMAGE",
+      minDetectionConfidence: 0.45,
+    });
+  } catch {
+    detector = await FaceDetector.createFromOptions(vision, {
+      baseOptions: { modelAssetPath: MODEL, delegate: "CPU" },
+      runningMode: "IMAGE",
+      minDetectionConfidence: 0.45,
+    });
+  }
+
+  const input = openInput(file);
+  const out: FaceSample[] = [];
+  try {
+    const track = await input.getPrimaryVideoTrack();
+    if (!track) return [];
+    const sink = new CanvasSink(track, { width: 384, poolSize: 2 });
+    const set = new Set<number>();
+    for (const r of ranges) for (let t = r.s; t < r.e; t += 1 / fps) set.add(Math.round(t * 100) / 100);
+    const times = [...set].sort((a, b) => a - b);
+    let i = 0;
+    for await (const wc of sink.canvasesAtTimestamps(times)) {
+      i++;
+      if (wc) {
+        const cw = wc.canvas.width;
+        const ch = wc.canvas.height;
+        const res = detector.detect(wc.canvas as HTMLCanvasElement);
+        const best = (res.detections ?? [])
+          .filter((d: import("@mediapipe/tasks-vision").Detection) => d.boundingBox)
+          .sort((a: import("@mediapipe/tasks-vision").Detection, b: import("@mediapipe/tasks-vision").Detection) => b.boundingBox!.width * b.boundingBox!.height - a.boundingBox!.width * a.boundingBox!.height)[0];
+        if (best?.boundingBox) {
+          const b = best.boundingBox;
+          out.push({
+            t: wc.timestamp,
+            x: (b.originX + b.width / 2) / cw,
+            y: (b.originY + b.height / 2) / ch,
+            w: b.width / cw,
+            h: b.height / ch,
+            score: best.categories?.[0]?.score ?? 0.5,
+          });
+        }
+      }
+      if (i % 8 === 0) onProgress?.(i / times.length);
+    }
+    onProgress?.(1);
+    return out;
+  } finally {
+    detector.close();
+    input.dispose();
+  }
+}
+
+/**
+ * Turns noisy detections into a calm virtual camera: median filter, then a
+ * dead-zone so the frame only moves when the subject really moves.
+ */
+export function cropPath(faces: FaceSample[]) {
+  const pts = [...faces].sort((a, b) => a.t - b.t);
+  if (!pts.length) return (_t: number) => 0.5;
+  const med = pts.map((p, i) => {
+    const win = pts.slice(Math.max(0, i - 2), i + 3).map((q) => q.x).sort((a, b) => a - b);
+    return { t: p.t, x: win[Math.floor(win.length / 2)] };
+  });
+  const keys: { t: number; x: number }[] = [];
+  let cur = med[0].x;
+  for (const p of med) {
+    if (Math.abs(p.x - cur) > 0.07) cur = p.x;
+    keys.push({ t: p.t, x: cur });
+  }
+  return (t: number) => {
+    if (t <= keys[0].t) return keys[0].x;
+    const last = keys[keys.length - 1];
+    if (t >= last.t) return last.x;
+    let lo = 0;
+    let hi = keys.length - 1;
+    while (hi - lo > 1) {
+      const mid = (lo + hi) >> 1;
+      if (keys[mid].t <= t) lo = mid;
+      else hi = mid;
+    }
+    const a = keys[lo];
+    const b = keys[hi];
+    if (a.x === b.x) return a.x;
+    // ease between camera positions over ~0.6 s at the end of the interval
+    const span = b.t - a.t;
+    const k = Math.min(1, Math.max(0, (t - (b.t - Math.min(0.6, span))) / Math.min(0.6, span)));
+    const e = k * k * (3 - 2 * k);
+    return a.x + (b.x - a.x) * e;
+  };
+}

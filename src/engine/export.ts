@@ -1,0 +1,192 @@
+"use client";
+
+import {
+  AudioBufferSource,
+  AudioSampleSink,
+  BufferTarget,
+  CanvasSink,
+  CanvasSource,
+  canEncodeAudio,
+  canEncodeVideo,
+  Mp4OutputFormat,
+  Output,
+  QUALITY_HIGH,
+} from "mediabunny";
+import type { CaptionFont } from "./captions";
+import { buildScene, drawFrame, ensureFonts, outputSize } from "./compose";
+import { cropPath } from "./face";
+import { openInput } from "./media";
+import { renderMusic } from "./music";
+import type { Clip, Project } from "./types";
+
+export type ExportQuality = "720" | "1080";
+
+async function pickVideoCodec(width: number, height: number) {
+  for (const codec of ["avc", "vp9", "av1"] as const) {
+    if (await canEncodeVideo(codec, { width, height })) return codec;
+  }
+  throw new Error("Seu navegador não consegue codificar vídeo. Use o Chrome ou Edge atualizados.");
+}
+
+async function pickAudioCodec() {
+  for (const codec of ["aac", "opus"] as const) if (await canEncodeAudio(codec)) return codec;
+  return null;
+}
+
+export async function exportClip(opts: {
+  file: Blob;
+  project: Project;
+  clip: Clip;
+  fonts: Record<CaptionFont, string>;
+  quality: ExportQuality;
+  onProgress: (p: number, label: string) => void;
+  signal?: AbortSignal;
+}): Promise<Blob> {
+  const { file, project, clip, fonts, quality, onProgress, signal } = opts;
+  await ensureFonts(fonts, clip.edits.captionStyle);
+  const scene = buildScene(project, clip, cropPath(project.faces), fonts);
+  const { timeline } = scene;
+  const { width, height } = outputSize(clip.edits.format, quality === "1080" ? 1920 : 1280);
+  const fps = 30;
+
+  const canvas = new OffscreenCanvas(width, height);
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("Canvas indisponível");
+
+  const input = openInput(file);
+  try {
+    const vTrack = await input.getPrimaryVideoTrack();
+    const aTrack = await input.getPrimaryAudioTrack();
+    if (!vTrack) throw new Error("Vídeo sem trilha de imagem.");
+
+    const output = new Output({ format: new Mp4OutputFormat({ fastStart: "in-memory" }), target: new BufferTarget() });
+    const videoSource = new CanvasSource(canvas, { codec: await pickVideoCodec(width, height), quality: QUALITY_HIGH });
+    output.addVideoTrack(videoSource, { frameRate: fps });
+    const audioCodec = aTrack ? await pickAudioCodec() : null;
+    const audioSource = audioCodec ? new AudioBufferSource({ codec: audioCodec, quality: QUALITY_HIGH }) : null;
+    if (audioSource) output.addAudioTrack(audioSource);
+    await output.start();
+
+    // ---------- video ----------
+    const sink = new CanvasSink(vTrack, { poolSize: 2 });
+    let lastOut = -1;
+    for (const range of timeline.ranges) {
+      for await (const wc of sink.canvases(range.s, range.e)) {
+        if (signal?.aborted) throw new DOMException("Cancelado", "AbortError");
+        const tSrc = wc.timestamp;
+        const tOut = timeline.toOutput(tSrc);
+        if (tOut === null || tOut - lastOut < 1 / fps - 1e-4) continue;
+        drawFrame(ctx, width, height, wc.canvas, wc.canvas.width, wc.canvas.height, tSrc, scene);
+        await videoSource.add(tOut, 1 / fps);
+        lastOut = tOut;
+        onProgress(Math.min(0.88, (tOut / timeline.duration) * 0.88), "Renderizando quadros");
+      }
+    }
+
+    // ---------- audio ----------
+    if (audioSource && aTrack) {
+      onProgress(0.9, "Mixando o áudio");
+      const aSink = new AudioSampleSink(aTrack);
+      let rate = 48000;
+      const firstSample = await aSink.getSample(timeline.ranges[0].s);
+      if (firstSample) {
+        rate = firstSample.sampleRate;
+        firstSample.close();
+      }
+      const total = Math.ceil(timeline.duration * rate);
+      const L = new Float32Array(total);
+      const R = new Float32Array(total);
+      for (let i = 0; i < timeline.ranges.length; i++) {
+        const range = timeline.ranges[i];
+        const outStart = timeline.starts[i];
+        for await (const s of aSink.samples(range.s, range.e)) {
+          const n = s.numberOfFrames;
+          const ch = s.numberOfChannels;
+          const a = new Float32Array(n);
+          const b = new Float32Array(n);
+          s.copyTo(a, { planeIndex: 0, format: "f32-planar" });
+          if (ch > 1) s.copyTo(b, { planeIndex: 1, format: "f32-planar" });
+          else b.set(a);
+          for (let f = 0; f < n; f++) {
+            const tSrc = s.timestamp + f / rate;
+            if (tSrc < range.s || tSrc >= range.e) continue;
+            const idx = Math.floor((outStart + tSrc - range.s) * rate);
+            if (idx >= 0 && idx < total) {
+              L[idx] = a[f];
+              R[idx] = b[f];
+            }
+          }
+          s.close();
+        }
+        // 6 ms fades at every cut to avoid clicks
+        const fade = Math.floor(rate * 0.006);
+        const s0 = Math.floor(outStart * rate);
+        const s1 = Math.min(total, Math.floor((outStart + range.e - range.s) * rate));
+        for (let k = 0; k < fade; k++) {
+          const g = k / fade;
+          if (s0 + k < total) {
+            L[s0 + k] *= g;
+            R[s0 + k] *= g;
+          }
+          if (s1 - 1 - k >= 0) {
+            L[s1 - 1 - k] *= g;
+            R[s1 - 1 - k] *= g;
+          }
+        }
+      }
+
+      const music = clip.edits.music;
+      if (music.track) {
+        const mb = await renderMusic(music.track, timeline.duration, rate);
+        const m0 = mb.getChannelData(0);
+        const m1 = mb.numberOfChannels > 1 ? mb.getChannelData(1) : m0;
+        // ducking: music dips under speech
+        const speech = new Uint8Array(Math.ceil(timeline.duration * 10) + 1);
+        if (music.duck) {
+          for (const p of scene.pages)
+            for (const w of p.words) {
+              const a = timeline.toOutput(w.s);
+              const b = timeline.toOutput(w.e);
+              if (a === null || b === null) continue;
+              for (let k = Math.floor(a * 10); k <= Math.ceil(b * 10); k++) if (k < speech.length) speech[k] = 1;
+            }
+        }
+        let env = music.volume;
+        for (let i = 0; i < total; i++) {
+          if (i % 480 === 0) {
+            const target = speech[Math.floor((i / rate) * 10)] ? music.volume * 0.35 : music.volume;
+            env += (target - env) * 0.15;
+          }
+          L[i] += (m0[i] ?? 0) * env;
+          R[i] += (m1[i] ?? 0) * env;
+        }
+      }
+
+      const ab = new AudioBuffer({ length: total, numberOfChannels: 2, sampleRate: rate });
+      ab.copyToChannel(L, 0);
+      ab.copyToChannel(R, 1);
+      await audioSource.add(ab);
+    }
+
+    onProgress(0.97, "Finalizando o arquivo");
+    await output.finalize();
+    const buffer = (output.target as BufferTarget).buffer;
+    if (!buffer) throw new Error("Falha ao gerar o arquivo.");
+    onProgress(1, "Pronto");
+    return new Blob([buffer], { type: "video/mp4" });
+  } finally {
+    input.dispose();
+  }
+}
+
+export function fileNameFor(clip: Clip) {
+  const base = clip.title
+    .normalize("NFD")
+    .replace(/[̀-ͯ]/g, "")
+    .replace(/[^\w\s-]/g, "")
+    .trim()
+    .replace(/\s+/g, "-")
+    .toLowerCase()
+    .slice(0, 48);
+  return `clipo-${base || clip.id}.mp4`;
+}

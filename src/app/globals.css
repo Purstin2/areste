@@ -167,6 +167,7 @@
 
 /* ------------------------------------------------------------------ */
 
+@layer base {
 html {
   background: var(--bg);
   -webkit-text-size-adjust: 100%;
@@ -237,7 +238,9 @@ h1, h2, h3, h4 {
   -webkit-box-decoration-break: clone;
 }
 
+}
 /* ---------- components ---------- */
+@layer components {
 
 .card {
   background: var(--surface);
@@ -420,6 +423,7 @@ h1, h2, h3, h4 {
   cursor: pointer;
 }
 
+}
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.001ms !important;

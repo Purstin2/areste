@@ -30,7 +30,7 @@ export const NAV: { section: string; items: NavItem[] }[] = [
   {
     section: "Crescer",
     items: [
-      { href: "/laboratorio", label: "Laboratório de ganchos", icon: Flask, badge: "novo" },
+      { href: "/laboratorio", label: "Laboratório", icon: Flask, badge: "novo" },
       { href: "/agenda", label: "Agenda", icon: CalendarDots },
       { href: "/conexoes", label: "Conexões", icon: PlugsConnected },
     ],

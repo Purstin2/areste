@@ -55,6 +55,26 @@ export function AppShell({ user, children }: { user: ShellUser; children: React.
 
   const items = NAV.map((s) => ({ ...s, items: s.items.filter((i) => !i.roles || i.roles.includes(user.role)) }));
 
+  // keyboard: N opens a new project
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement;
+      if (e.key.toLowerCase() !== "n" || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable) return;
+      if (!pathname.startsWith("/studio")) window.location.assign("/criar");
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [pathname]);
+
+  if (immersive) {
+    return (
+      <ToastProvider>
+        <main className="min-h-dvh">{children}</main>
+      </ToastProvider>
+    );
+  }
+
   return (
     <ToastProvider>
       <div className="min-h-dvh lg:grid lg:grid-cols-[268px_1fr] md:grid md:grid-cols-[76px_1fr]">
