@@ -35,15 +35,52 @@ export type Voice = { id: string; name: string; description: string };
 
 let voiceCache: { at: number; voices: Voice[] } | null = null;
 
+const PT: Record<string, string> = {
+  young: "jovem",
+  middle_aged: "adulta",
+  old: "madura",
+  professional: "profissional",
+  pleasant: "agradável",
+  excited: "animada",
+  casual: "descontraída",
+  crisp: "nítida",
+  calm: "calma",
+  confident: "confiante",
+  warm: "acolhedora",
+  deep: "grave",
+  friendly: "simpática",
+  energetic: "enérgica",
+  narration: "narração",
+  conversational: "conversa",
+};
+
+type RawVoice = {
+  voice_id: string;
+  name: string;
+  labels?: Record<string, string>;
+  verified_languages?: { language?: string; locale?: string; accent?: string }[];
+};
+
 export async function listVoices(): Promise<Voice[]> {
   if (voiceCache && Date.now() - voiceCache.at < 3600_000) return voiceCache.voices;
-  const r = await call("/v2/voices?page_size=40&sort=name&sort_direction=asc&include_total_count=false");
-  const j = (await r.json()) as { voices?: { voice_id: string; name: string; labels?: Record<string, string>; description?: string | null }[] };
-  const voices = (j.voices ?? []).slice(0, 24).map((v) => ({
-    id: v.voice_id,
-    name: v.name.split(" - ")[0],
-    description: [v.labels?.gender === "male" ? "masculina" : v.labels?.gender === "female" ? "feminina" : "", v.labels?.age, v.labels?.descriptive ?? v.labels?.description].filter(Boolean).join(", "),
-  }));
+  const r = await call("/v2/voices?page_size=60&sort=name&sort_direction=asc&include_total_count=false");
+  const j = (await r.json()) as { voices?: RawVoice[] };
+  const brazilian = (v: RawVoice) =>
+    /brazil/i.test(v.labels?.accent ?? "") || (v.verified_languages ?? []).some((l) => /pt-br|brazil/i.test(`${l.locale ?? ""} ${l.accent ?? ""}`));
+  const voices = (j.voices ?? [])
+    .map((v) => {
+      const gender = v.labels?.gender === "male" ? "masculina" : v.labels?.gender === "female" ? "feminina" : "";
+      const tags = [v.labels?.age, v.labels?.descriptive ?? v.labels?.description].filter(Boolean).map((x) => PT[x!] ?? x!.replace(/_/g, " "));
+      return {
+        id: v.voice_id,
+        name: v.name.split(" - ")[0],
+        description: [brazilian(v) ? "PT-BR" : "", gender, ...tags].filter(Boolean).join(", "),
+        br: brazilian(v),
+      };
+    })
+    .sort((a, b) => Number(b.br) - Number(a.br) || a.name.localeCompare(b.name))
+    .slice(0, 30)
+    .map(({ id, name, description }) => ({ id, name, description }));
   voiceCache = { at: Date.now(), voices };
   return voices;
 }
