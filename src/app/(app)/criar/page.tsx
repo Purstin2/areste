@@ -6,5 +6,5 @@ export const metadata: Metadata = { title: "Novo projeto" };
 
 export default function CreatePage() {
   const status = integrationStatus();
-  return <CreateView transcription={status.transcription} provider={status.transcriptionProvider} ai={status.claude} />;
+  return <CreateView transcription={status.transcription} provider={status.transcriptionProvider} ai={status.ai} aiProvider={status.aiProvider} />;
 }

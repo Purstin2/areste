@@ -1,13 +1,16 @@
 "use client";
 
 import { detectFillers, detectRetakes, detectSilences, energyProfile, sentences } from "./analysis";
+import { cloudEnabled, uploadToCloud } from "./cloud";
 import { trackFaces } from "./face";
-import { findClips, findClipsBySilence, splitWholeVideo } from "./hooks";
+import { findClips, findClipsBySilence, splitWholeVideo, type Candidate } from "./hooks";
 import { extractAudio, poster, probe } from "./media";
-import { persistStorage, saveFile, saveProject } from "./store";
+import { defaultEdits } from "./presets";
+import { totalOf } from "./scoring";
+import { getProject, persistStorage, saveFile, saveProject } from "./store";
 import { transcribeLocally } from "./localTranscribe";
-import { transcribe, TranscriptionUnavailable } from "./transcribe";
-import { defaultEdits, LENGTH_PRESETS, type Project, type ProjectSettings } from "./types";
+import { transcribe, TranscriptionUnavailable, UsageLimitError } from "./transcribe";
+import type { ClipScore, Project, ProjectSettings } from "./types";
 import type { HookType } from "@/lib/social";
 
 export type StageKey = "read" | "audio" | "silence" | "transcribe" | "hooks" | "faces" | "done";
@@ -23,11 +26,19 @@ export const STAGES: { key: StageKey; label: string; hint: string }[] = [
 
 export type Progress = { stage: StageKey; progress: number; detail?: string };
 
+/** Source files above this size stay only on the device (the free storage tier is small). */
+export const CLOUD_SOURCE_LIMIT = 400 * 1024 * 1024;
+
 function id() {
   return `p_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 }
 
-export async function processVideo(file: File, settings: ProjectSettings, onProgress: (p: Progress) => void, opts?: { onCreated?: (id: string) => void }): Promise<Project> {
+export async function processVideo(
+  file: File,
+  settings: ProjectSettings,
+  onProgress: (p: Progress) => void,
+  opts?: { onCreated?: (id: string) => void; cloudUrl?: string },
+): Promise<Project> {
   onProgress({ stage: "read", progress: 0.2 });
   const info = await probe(file);
   if (!info.hasAudio) throw new Error("Esse vídeo não tem trilha de áudio — o Clipo precisa da fala para achar os cortes.");
@@ -59,6 +70,12 @@ export async function processVideo(file: File, settings: ProjectSettings, onProg
   opts?.onCreated?.(projectId);
   onProgress({ stage: "read", progress: 1 });
 
+  // the original goes to the cloud in the background while we analyse it
+  if (opts?.cloudUrl) {
+    project.cloud = { status: "done", url: opts.cloudUrl };
+    await saveProject(project);
+  } else if (cloudEnabled() && settings.cloud !== false && file.size <= CLOUD_SOURCE_LIMIT) void backupSource(project, file);
+
   try {
     const samples = await extractAudio(file, info.duration, (p) => onProgress({ stage: "audio", progress: p }));
 
@@ -70,14 +87,20 @@ export async function processVideo(file: File, settings: ProjectSettings, onProg
     onProgress({ stage: "silence", progress: 1 });
 
     try {
-      const words = await transcribe(samples, silences, info.duration, settings.language, (d, t) =>
-        onProgress({ stage: "transcribe", progress: t ? d / t : 0, detail: `${d} de ${t} partes` }),
+      const words = await transcribe(
+        samples,
+        silences,
+        info.duration,
+        settings.language,
+        (d, t) => onProgress({ stage: "transcribe", progress: t ? d / t : 0, detail: `${d} de ${t} partes` }),
+        settings.dictionary ?? "",
       );
       project.words = words;
       project.transcriptSource = "whisper";
     } catch (err) {
       if (!(err instanceof TranscriptionUnavailable)) throw err;
-      // no API key: transcribe on the device itself (Whisper in a Web Worker)
+      // no server transcriber: run Whisper on the device itself (still counts toward the plan)
+      await meterLocal(info.duration);
       try {
         onProgress({ stage: "transcribe", progress: 0, detail: "transcrevendo no seu aparelho (Whisper)" });
         project.words = await transcribeLocally(samples, settings.language, (stage, p) =>
@@ -94,33 +117,57 @@ export async function processVideo(file: File, settings: ProjectSettings, onProg
       }
     }
 
-    onProgress({ stage: "hooks", progress: 0.3 });
+    onProgress({ stage: "hooks", progress: 0.2 });
     project.fillers = detectFillers(project.words);
     project.retakes = settings.removeRetakes ? detectRetakes(sentences(project.words)) : [];
-    const candidates = settings.wholeVideo && project.words.length
-      ? splitWholeVideo({ words: project.words, energy, length: settings.clipLength })
-      : project.words.length
-      ? findClips({ words: project.words, energy, duration: info.duration, length: settings.clipLength, maxClips: settings.maxClips, keywords: settings.keywords })
-      : findClipsBySilence({ duration: info.duration, silences, energy, length: settings.clipLength, maxClips: settings.maxClips });
+    const hasWords = project.words.length > 0;
+    let candidates: (Candidate & { hookLine?: string })[] =
+      settings.wholeVideo && hasWords
+        ? splitWholeVideo({ words: project.words, energy: project.energy, silences, length: settings.clipLength })
+        : hasWords
+          ? findClips({
+              words: project.words,
+              energy: project.energy,
+              silences,
+              duration: info.duration,
+              length: settings.clipLength,
+              maxClips: settings.maxClips,
+              keywords: settings.keywords,
+              extra: settings.useAI ? Math.min(8, settings.maxClips) : 0,
+            })
+          : findClipsBySilence({ duration: info.duration, silences, energy: project.energy, length: settings.clipLength, maxClips: settings.maxClips });
 
-    // optional: Claude re-ranks using the transcript (text only)
-    if (settings.useAI && project.words.length && !settings.wholeVideo) {
-      onProgress({ stage: "hooks", progress: 0.6, detail: "IA refinando os cortes" });
-      const refined = await refineWithAI(project.words, settings).catch(() => null);
-      if (refined?.length) candidates.splice(0, candidates.length, ...refined);
+    // the AI reads every candidate and scores it; the rules keep pace and duration honest
+    if (settings.useAI && hasWords) {
+      onProgress({ stage: "hooks", progress: 0.45, detail: "a IA está lendo cada corte" });
+      const ai = await reviewWithAI(candidates).catch((e) => {
+        console.warn("AI review failed", e);
+        return null;
+      });
+      if (ai) {
+        candidates = candidates.map((c, i) => merge(c, ai.results.get(`k${i}`)));
+        project.aiProvider = ai.provider;
+      }
     }
+    if (!settings.wholeVideo) candidates = [...candidates].sort((a, b) => b.score - a.score).slice(0, settings.maxClips);
 
-    project.clips = candidates.map((c, i) => ({
-      id: `c${i + 1}`,
-      start: c.start,
-      end: c.end,
-      title: c.title,
-      hook: c.hook,
-      score: c.score,
-      reasons: c.reasons,
-      status: "pending",
-      edits: defaultEdits(settings, c.title),
-    }));
+    project.clips = candidates.map((c, i) => {
+      const edits = defaultEdits({ ...settings }, c.hookLine || c.title);
+      if (settings.format === "16:9" && info.height > info.width) edits.layout = "blur";
+      return {
+        id: `c${i + 1}`,
+        start: c.start,
+        end: c.end,
+        title: c.title,
+        hook: c.hook,
+        score: c.score,
+        scoreInfo: c.scoreInfo,
+        reasons: c.reasons,
+        hookLine: c.hookLine,
+        status: "pending" as const,
+        edits,
+      };
+    });
     onProgress({ stage: "hooks", progress: 1, detail: `${project.clips.length} cortes encontrados` });
     await saveProject(project);
 
@@ -150,38 +197,103 @@ export async function processVideo(file: File, settings: ProjectSettings, onProg
   }
 }
 
-async function refineWithAI(words: Project["words"], settings: ProjectSettings) {
-  const sents = sentences(words);
-  const preset = LENGTH_PRESETS[settings.clipLength];
+async function meterLocal(seconds: number) {
+  const r = await fetch("/api/usage", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ seconds }) }).catch(() => null);
+  if (r?.status === 402) throw new UsageLimitError("Você usou todas as horas do seu plano neste mês. Faça upgrade em Planos para continuar.");
+}
+
+/** Uploads the original to cloud storage and records where it lives. */
+export async function backupSource(project: Project, file: Blob) {
+  const setCloud = async (cloud: Project["cloud"]) => {
+    project.cloud = cloud;
+    const fresh = await getProject(project.id);
+    if (fresh && fresh !== project) {
+      fresh.cloud = cloud;
+      await saveProject(fresh);
+    } else await saveProject(project);
+  };
+  try {
+    await setCloud({ status: "uploading", progress: 0 });
+    let last = 0;
+    const url = await uploadToCloud("videos", `${project.id}-${project.file.name}`, file, (p) => {
+      if (p - last < 0.1) return;
+      last = p;
+      project.cloud = { status: "uploading", progress: p };
+    });
+    await setCloud({ status: "done", url });
+  } catch (err) {
+    console.warn("cloud backup failed", err);
+    await setCloud({ status: "error", error: err instanceof Error ? err.message : "falha no envio" }).catch(() => {});
+  }
+}
+
+// ---------------------------------------------------------------- AI review
+
+type AiResult = {
+  id: string;
+  hook: number;
+  clarity: number;
+  value: number;
+  emotion: number;
+  title: string;
+  hookLine: string;
+  hookType: HookType;
+  why: string[];
+  keep: boolean;
+};
+
+async function reviewWithAI(cands: Candidate[]) {
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 55_000);
+  const timer = setTimeout(() => ctrl.abort(), 110_000);
   try {
     const r = await fetch("/api/ai/clips", {
       method: "POST",
       headers: { "content-type": "application/json" },
       signal: ctrl.signal,
-      body: JSON.stringify({
-        sentences: sents.map((s, i) => ({ i, s: s.s, e: s.e, text: s.text })),
-        minSec: preset.min,
-        maxSec: preset.max,
-        maxClips: settings.maxClips,
-        keywords: settings.keywords,
-      }),
+      body: JSON.stringify({ candidates: cands.slice(0, 24).map((c, i) => ({ id: `k${i}`, text: c.text, duration: c.end - c.start })) }),
     });
     if (!r.ok) return null;
-    const data = (await r.json()) as { clips: { start_sentence: number; end_sentence: number; title: string; hook_type: HookType; score: number; reasons: string[] }[] };
-    return data.clips
-      .filter((c) => sents[c.start_sentence] && sents[c.end_sentence] && c.end_sentence >= c.start_sentence)
-      .map((c) => ({
-        start: Math.max(0, sents[c.start_sentence].s - 0.08),
-        end: sents[c.end_sentence].e + 0.12,
-        title: c.title.slice(0, 80),
-        hook: c.hook_type,
-        score: Math.max(0, Math.min(99, Math.round(c.score))),
-        reasons: [...c.reasons.slice(0, 3), "escolhido pela IA"],
-      }))
-      .filter((c) => c.end - c.start >= 6);
+    const data = (await r.json()) as { provider: string; results: AiResult[] };
+    return { provider: data.provider, results: new Map(data.results.map((x) => [x.id, x])) };
   } finally {
     clearTimeout(timer);
   }
+}
+
+const r1 = (x: number) => Math.round(x * 10) / 10;
+
+/** Blends the AI's reading with the measurable signals. */
+function merge(c: Candidate, ai: AiResult | undefined): Candidate & { hookLine?: string } {
+  if (!ai) return c;
+  const b = c.scoreInfo.breakdown;
+  const breakdown = {
+    hook: r1(0.65 * ai.hook + 0.35 * b.hook),
+    clarity: r1(0.6 * ai.clarity + 0.4 * b.clarity),
+    value: r1(0.45 * ai.value + 0.25 * ai.emotion + 0.3 * b.value),
+    pace: b.pace,
+    fit: b.fit,
+  };
+  let total = totalOf(breakdown);
+  const weaknesses = [...c.scoreInfo.weaknesses];
+  if (!ai.keep) {
+    total = Math.min(total, 40);
+    weaknesses.unshift("a IA acha que não funciona sozinho");
+  }
+  const why = ai.why.map((w) => w.trim()).filter(Boolean);
+  const scoreInfo: ClipScore = {
+    total,
+    breakdown,
+    source: "ia",
+    strengths: [...why.slice(0, 2), ...c.scoreInfo.strengths].slice(0, 3),
+    weaknesses: weaknesses.slice(0, 2),
+  };
+  return {
+    ...c,
+    title: ai.title?.trim() || c.title,
+    hook: ai.hookType ?? c.hook,
+    hookLine: ai.hookLine?.trim() || undefined,
+    score: total,
+    scoreInfo,
+    reasons: scoreInfo.strengths,
+  };
 }

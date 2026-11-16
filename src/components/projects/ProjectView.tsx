@@ -9,6 +9,9 @@ import {
   CalendarPlus,
   CaretDown,
   Check,
+  CloudArrowUp,
+  CloudCheck,
+  DeviceMobile,
   DownloadSimple,
   MagnifyingGlass,
   PencilSimple,
@@ -26,8 +29,11 @@ import { sentences } from "@/engine/analysis";
 import { captionFontClass } from "@/engine/captionFonts";
 import type { CaptionFont } from "@/engine/captions";
 import { outputSize, resolveFonts } from "@/engine/compose";
+import { clipAt } from "@/engine/hooks";
+import { defaultEdits } from "@/engine/presets";
+import { SCORE_LABELS, scoreLevel } from "@/engine/scoring";
 import { buildTimeline } from "@/engine/timing";
-import { defaultEdits, LENGTH_PRESETS, type Clip, type ClipStatus, type Project } from "@/engine/types";
+import { LENGTH_PRESETS, type Clip, type ClipStatus, type Format, type Project, type ScoreBreakdown } from "@/engine/types";
 import { HOOKS } from "@/lib/social";
 import { cn, fmt } from "@/lib/utils";
 import { useClipPosters } from "./useClipPosters";
@@ -41,6 +47,8 @@ const TABS: { id: "all" | ClipStatus; label: string }[] = [
   { id: "rejected", label: "Rejeitados" },
 ];
 
+const FORMATS: Format[] = ["9:16", "1:1", "4:5", "16:9"];
+
 export function ProjectView({ id }: { id: string }) {
   const { project, fileUrl, update, updateClip } = useProject(id);
   const router = useRouter();
@@ -50,6 +58,7 @@ export function ProjectView({ id }: { id: string }) {
   const [tab, setTab] = useState<(typeof TABS)[number]["id"]>("all");
   const [query, setQuery] = useState("");
   const [hovered, setHovered] = useState<string | null>(null);
+  const [sort, setSort] = useState<"score" | "time">("score");
 
   useEffect(() => {
     if (rootRef.current) setFonts(resolveFonts(rootRef.current));
@@ -90,7 +99,7 @@ export function ProjectView({ id }: { id: string }) {
     return (
       <div className="mx-auto max-w-xl px-4 py-20 text-center">
         <h1 className="text-2xl font-bold">Projeto não encontrado</h1>
-        <p className="mt-2 text-ink-3">Os projetos ficam salvos no aparelho onde o vídeo foi enviado.</p>
+        <p className="mt-2 text-ink-3">Ele pode ter sido apagado, ou foi criado em outra conta.</p>
         <Link href="/projetos" className="btn btn-primary mt-6">
           Ver meus projetos
         </Link>
@@ -98,21 +107,39 @@ export function ProjectView({ id }: { id: string }) {
     );
   }
 
-  const visible = project.clips.filter((c) => (tab === "all" ? c.status !== "rejected" : c.status === tab));
+  const visible = project.clips
+    .filter((c) => (tab === "all" ? c.status !== "rejected" : c.status === tab))
+    .sort((a, b) => (sort === "score" && !project.settings.wholeVideo ? b.score - a.score : a.start - b.start));
+  const formats = new Set(project.clips.map((c) => c.edits.format));
+  const allFormat = formats.size === 1 ? [...formats][0] : null;
+
+  function setFormatAll(f: Format) {
+    update((p) => {
+      for (const c of p.clips) {
+        c.edits.format = f;
+        if (f === "16:9") c.edits.captionY = 0.8;
+        else if (c.edits.captionY > 0.78) c.edits.captionY = 0.68;
+        if (f === "16:9" && p.file.height > p.file.width) c.edits.layout = "blur";
+      }
+    });
+    toast({ title: `Todos os cortes em ${f}`, body: f === "16:9" ? "Horizontal: YouTube e LinkedIn." : "Vertical: Reels, TikTok e Shorts." });
+  }
 
   function createAt(s: number, text: string) {
     if (!project) return;
     const preset = LENGTH_PRESETS[project.settings.clipLength];
+    const cand = clipAt({ words: project.words, energy: project.energy, silences: project.silences, start: s, length: project.settings.clipLength });
     const clip: Clip = {
       id: `m${Date.now().toString(36)}`,
-      start: Math.max(0, s - 0.1),
-      end: Math.min(project.file.duration, s + preset.ideal),
-      title: text.length > 64 ? `${text.slice(0, 61)}…` : text,
-      hook: "historia",
-      score: 70,
-      reasons: ["criado manualmente a partir da busca"],
+      start: cand?.start ?? Math.max(0, s - 0.1),
+      end: cand?.end ?? Math.min(project.file.duration, s + preset.ideal),
+      title: cand?.title ?? (text.length > 64 ? `${text.slice(0, 61)}…` : text),
+      hook: cand?.hook ?? "historia",
+      score: cand?.score ?? 0,
+      scoreInfo: cand?.scoreInfo,
+      reasons: ["criado por você a partir da busca", ...(cand?.reasons ?? [])],
       status: "pending",
-      edits: defaultEdits(project.settings, text),
+      edits: defaultEdits(project.settings, cand?.title ?? text),
     };
     update((p) => {
       p.clips.unshift(clip);
@@ -144,7 +171,11 @@ export function ProjectView({ id }: { id: string }) {
             />
             <p className="mt-0.5 text-sm text-ink-3">
               {fmt.time(project.file.duration)} min · {project.words.length ? `${fmt.int(project.words.length)} palavras transcritas` : "sem transcrição"} ·{" "}
-              {project.clips.length} cortes sugeridos
+              {project.clips.length} cortes {project.settings.wholeVideo ? "em sequência" : "sugeridos"}
+            </p>
+            <p className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-4">
+              <span>Notas: {project.aiProvider ? `IA (${project.aiProvider}) + medidas do áudio` : "regras do Clipo + medidas do áudio"}</span>
+              <CloudBadge project={project} />
             </p>
           </div>
         </div>
@@ -193,7 +224,34 @@ export function ProjectView({ id }: { id: string }) {
         </div>
       )}
 
-      <div className="no-scrollbar mt-7 flex gap-1 overflow-x-auto border-b border-line">
+      <div className="mt-6 flex flex-wrap items-center gap-2">
+        <span className="text-xs font-semibold text-ink-3">Formato de todos:</span>
+        <div className="flex gap-1 rounded-xl bg-surface-2 p-1">
+          {FORMATS.map((f) => (
+            <button
+              key={f}
+              type="button"
+              onClick={() => setFormatAll(f)}
+              aria-pressed={allFormat === f}
+              className={cn("rounded-lg px-2.5 py-1 font-mono text-xs font-semibold transition-colors", allFormat === f ? "bg-surface text-ink shadow-sm ring-1 ring-line-2" : "text-ink-3 hover:text-ink")}
+            >
+              {f}
+            </button>
+          ))}
+        </div>
+        <span className="flex-1" />
+        {!project.settings.wholeVideo && (
+          <div className="flex gap-1 rounded-xl bg-surface-2 p-1 text-xs font-semibold">
+            {(["score", "time"] as const).map((k) => (
+              <button key={k} type="button" onClick={() => setSort(k)} className={cn("rounded-lg px-2.5 py-1 transition-colors", sort === k ? "bg-surface text-ink shadow-sm ring-1 ring-line-2" : "text-ink-3 hover:text-ink")}>
+                {k === "score" ? "Maior nota" : "Ordem do vídeo"}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div className="no-scrollbar mt-5 flex gap-1 overflow-x-auto border-b border-line">
         {TABS.map((t) => (
           <button
             key={t.id}
@@ -246,9 +304,89 @@ export function ProjectView({ id }: { id: string }) {
 }
 
 function scoreTone(score: number) {
-  if (score >= 90) return "text-accent";
-  if (score >= 80) return "text-butter";
-  return "text-ink-2";
+  const l = scoreLevel(score).tone;
+  return l === "accent" ? "text-accent" : l === "butter" ? "text-butter" : l === "ink" ? "text-ink-2" : "text-ink-4";
+}
+
+function CloudBadge({ project }: { project: Project }) {
+  const c = project.cloud;
+  if (!c)
+    return (
+      <span className="inline-flex items-center gap-1">
+        <DeviceMobile className="size-3.5" /> só neste aparelho
+      </span>
+    );
+  if (c.status === "done")
+    return (
+      <span className="inline-flex items-center gap-1 text-mint">
+        <CloudCheck className="size-3.5" /> original salvo na nuvem
+      </span>
+    );
+  if (c.status === "uploading")
+    return (
+      <span className="inline-flex items-center gap-1">
+        <CloudArrowUp className="size-3.5" /> enviando para a nuvem{c.progress ? ` · ${Math.round(c.progress * 100)}%` : "…"}
+      </span>
+    );
+  return (
+    <span className="inline-flex items-center gap-1 text-danger">
+      <CloudArrowUp className="size-3.5" /> não foi para a nuvem
+    </span>
+  );
+}
+
+function ScoreBreakdownView({ clip }: { clip: Clip }) {
+  const info = clip.scoreInfo;
+  if (!info)
+    return (
+      <ul className="mt-1">
+        {clip.reasons.map((r) => (
+          <li key={r} className="mt-1 flex gap-1.5 text-xs text-ink-3">
+            <span className="mt-1.5 size-1 shrink-0 rounded-full bg-accent" />
+            {r}
+          </li>
+        ))}
+      </ul>
+    );
+  return (
+    <div className="mt-2 rounded-2xl border border-line bg-surface p-3">
+      <ul className="space-y-1.5">
+        {(Object.keys(SCORE_LABELS) as (keyof ScoreBreakdown)[]).map((k) => {
+          const v = info.breakdown[k];
+          return (
+            <li key={k} className="grid grid-cols-[64px_1fr_28px] items-center gap-2 text-[11px]" title={SCORE_LABELS[k].hint}>
+              <span className="text-ink-3">{SCORE_LABELS[k].label}</span>
+              <span className="h-1.5 overflow-hidden rounded-full bg-surface-3">
+                <span className={cn("block h-full rounded-full", v >= 7 ? "bg-mint" : v >= 4.5 ? "bg-butter" : "bg-danger")} style={{ width: `${v * 10}%` }} />
+              </span>
+              <span className="text-right font-mono text-ink-2">{v.toFixed(1)}</span>
+            </li>
+          );
+        })}
+      </ul>
+      {info.strengths.length > 0 && (
+        <ul className="mt-2.5 space-y-1">
+          {info.strengths.map((r) => (
+            <li key={r} className="flex gap-1.5 text-xs text-ink-2">
+              <Check weight="bold" className="mt-0.5 size-3 shrink-0 text-mint" /> {r}
+            </li>
+          ))}
+        </ul>
+      )}
+      {info.weaknesses.length > 0 && (
+        <ul className="mt-1.5 space-y-1">
+          {info.weaknesses.map((r) => (
+            <li key={r} className="flex gap-1.5 text-xs text-ink-3">
+              <WarningCircle className="mt-0.5 size-3 shrink-0 text-butter" /> {r}
+            </li>
+          ))}
+        </ul>
+      )}
+      <p className="mt-2 text-[10px] text-ink-4">
+        {info.source === "ia" ? "Nota da IA combinada com ritmo e duração medidos no áudio." : "Nota calculada pelas regras do Clipo: gancho, clareza, conteúdo, ritmo e duração."}
+      </p>
+    </div>
+  );
 }
 
 function ClipCard({
@@ -305,6 +443,7 @@ function ClipCard({
                 clip.status === "rejected" && "bg-danger text-white",
                 clip.status === "exported" && "bg-butter text-[#120d07]",
                 clip.status === "scheduled" && "bg-lilac text-[#160f2e]",
+                clip.status === "published" && "bg-accent text-accent-ink",
               )}
             >
               {{ approved: "aprovado", rejected: "rejeitado", exported: "exportado", scheduled: "agendado", published: "publicado", pending: "" }[clip.status]}
@@ -342,8 +481,9 @@ function ClipCard({
       </div>
 
       <div className="mt-3 flex items-start gap-3">
-        <span className={cn("font-display text-[1.9rem] font-bold leading-none tracking-[-0.05em] tabular", scoreTone(clip.score))} title="Potencial viral (0–99)">
-          {clip.score}
+        <span className="flex shrink-0 flex-col items-center" title="Nota de 0 a 100 — veja “Por que esta nota?”">
+          <span className={cn("font-display text-[1.9rem] font-bold leading-none tracking-[-0.05em] tabular", scoreTone(clip.score))}>{clip.score}</span>
+          <span className="mt-1 text-[9px] font-semibold uppercase tracking-wide text-ink-4">{scoreLevel(clip.score).label.split(" ")[0]}</span>
         </span>
         <div className="min-w-0 flex-1">
           <Link href={`/studio/${project.id}/${clip.id}`} className="line-clamp-2 text-[0.95rem] font-semibold leading-snug hover:underline">
@@ -361,22 +501,17 @@ function ClipCard({
           </div>
         </div>
       </div>
-      {clip.reasons.length > 0 && (
-        <button type="button" onClick={() => setWhy((w) => !w)} className="mt-2 flex items-center gap-1 text-xs font-medium text-ink-3 hover:text-ink">
-          <Sparkle weight="fill" className="size-3.5 text-butter" /> Por que este corte?
+      {(clip.scoreInfo || clip.reasons.length > 0) && (
+        <button type="button" onClick={() => setWhy((w) => !w)} className="mt-2 flex items-center gap-1 text-xs font-medium text-ink-3 hover:text-ink" aria-expanded={why}>
+          <Sparkle weight="fill" className="size-3.5 text-butter" /> Por que esta nota?
           <CaretDown className={cn("size-3 transition-transform", why && "rotate-180")} />
         </button>
       )}
       <AnimatePresence>
         {why && (
-          <motion.ul initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: 0 }} className="overflow-hidden">
-            {clip.reasons.map((r) => (
-              <li key={r} className="mt-1 flex gap-1.5 text-xs text-ink-3">
-                <span className="mt-1.5 size-1 shrink-0 rounded-full bg-accent" />
-                {r}
-              </li>
-            ))}
-          </motion.ul>
+          <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: 0 }} className="overflow-hidden">
+            <ScoreBreakdownView clip={clip} />
+          </motion.div>
         )}
       </AnimatePresence>
     </motion.li>

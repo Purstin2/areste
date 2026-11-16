@@ -11,12 +11,12 @@ const KEY = "clipo-tour-done";
 const STEPS = [
   {
     title: "Envie o vídeo bruto",
-    body: "Do celular ou da câmera, sem editar nada. Ele fica salvo só no seu aparelho — nada de esperar upload gigante.",
+    body: "Do celular, da câmera ou por link do Drive. O Clipo processa no seu aparelho, sem fila, e guarda o original na sua nuvem.",
     tip: "Vídeos de 2 minutos a 2 horas funcionam melhor.",
   },
   {
     title: "O Clipo acha os ganchos",
-    body: "Ele ouve cada palavra, mede a energia da sua voz e encontra as frases que param o scroll — cortando onde a ideia começa e termina.",
+    body: "Ele ouve cada palavra, mede a energia da sua voz e a IA dá nota a cada trecho — gancho, clareza, conteúdo e ritmo — cortando onde a ideia começa e termina.",
     tip: "Escolha a duração: até 30 s, 30–60 s ou automático.",
   },
   {
@@ -26,7 +26,7 @@ const STEPS = [
   },
   {
     title: "Publique e aprenda",
-    body: "Agende nas redes e acompanhe qual gancho, duração e horário fazem você crescer. O Clipo aprende com cada resultado.",
+    body: "Conecte as redes, publique ou agende cada corte e acompanhe qual gancho, duração e horário fazem você crescer — com os números reais.",
     tip: "O laboratório compara cada corte com a sua própria média.",
   },
 ];

@@ -5,7 +5,9 @@ import { motion } from "motion/react";
 import { Brain, CheckCircle, Flask, Lightbulb, Plus, Sparkle, Trophy } from "@phosphor-icons/react";
 import { Heatmap } from "@/components/charts/Heatmap";
 import { RelBars } from "@/components/charts/RelBars";
+import { toRelPosts, useSocialAnalytics } from "@/components/social/useSocial";
 import { PlatformIcon } from "@/components/ui/PlatformIcon";
+import { styleById } from "@/engine/captions";
 import { useToast } from "@/components/ui/Toast";
 import { bucketLab, heatmap, hookLab, median, withRelative, type RelPost } from "@/lib/analytics";
 import { demoDataset, HOOKS, PLATFORM_LIST, PLATFORMS, type Platform } from "@/lib/social";
@@ -41,7 +43,7 @@ const TESTS = [
   },
 ];
 
-export function LabView() {
+export function LabView({ demo }: { demo: boolean }) {
   const [ready, setReady] = useState(false);
   useEffect(() => setReady(true), []);
   if (!ready)
@@ -55,7 +57,132 @@ export function LabView() {
         </div>
       </div>
     );
-  return <LabInner />;
+  return demo ? <LabInner /> : <LiveLab />;
+}
+
+function LiveLab() {
+  const state = useSocialAnalytics(90);
+  const [platform, setPlatform] = useState<Platform | "all">("all");
+  const all = useMemo(() => (state.status === "ready" ? toRelPosts(state.data.posts, true) : []), [state]);
+  const posts = all.filter((p) => platform === "all" || p.platform === platform);
+  const hooks = hookLab(posts).filter((h) => h.n > 0);
+  const durations = bucketLab(posts.filter((p) => p.durationSec > 0), (p) => (p.durationSec < 30 ? "a" : p.durationSec < 45 ? "b" : p.durationSec < 60 ? "c" : "d"), DURATION_LABELS);
+  const styleIds = [...new Set(posts.map((p) => p.captionStyle).filter(Boolean))];
+  const styles = bucketLab(
+    posts.filter((p) => p.captionStyle),
+    (p) => p.captionStyle,
+    Object.fromEntries(styleIds.map((id) => [id, styleById(id).name])) as Record<string, string>,
+  ).sort((a, b) => b.rel - a.rel);
+  const grid = heatmap(posts);
+  const reliable = hooks.filter((h) => h.reliable);
+  const best = reliable[0];
+  const worst = reliable.length > 1 ? reliable[reliable.length - 1] : null;
+  const bestDur = [...durations].filter((d) => d.n >= 3).sort((a, b) => b.rel - a.rel)[0];
+  const connected = state.status === "ready" && state.data.accounts.length > 0;
+
+  return (
+    <div className="mx-auto max-w-[1360px] px-4 py-6 sm:px-6 lg:px-10 lg:py-9">
+      <header className="flex flex-col gap-5 lg:flex-row lg:items-end lg:justify-between">
+        <div className="max-w-2xl">
+          <p className="eyebrow mb-2 flex items-center gap-2">
+            <Flask weight="fill" className="size-3.5 text-accent" /> Laboratório de ganchos
+          </p>
+          <h1 className="text-[2rem] font-bold leading-[1.02] tracking-[-0.045em] sm:text-[2.6rem]">
+            O que faz <span className="accent-serif text-accent">os seus</span> vídeos explodirem
+          </h1>
+          <p className="mt-3 text-ink-3">
+            Cada post publicado pelo Clipo guarda o tipo de gancho, a duração e o estilo de legenda. Aqui eles são comparados com a sua própria mediana na mesma rede — com os números reais das redes.
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-1.5">
+          {(["all", ...PLATFORM_LIST] as const).map((p) => (
+            <button
+              key={p}
+              type="button"
+              onClick={() => setPlatform(p)}
+              className={cn("flex shrink-0 items-center gap-2 rounded-full border px-3.5 py-2 text-sm font-medium transition-colors", platform === p ? "border-transparent bg-ink text-bg" : "border-line-2 text-ink-2 hover:text-ink")}
+            >
+              {p !== "all" && <PlatformIcon platform={p} tinted={platform !== p} className="size-5 rounded-md" />}
+              {p === "all" ? "Todas as redes" : PLATFORMS[p].label}
+            </button>
+          ))}
+        </div>
+      </header>
+
+      {state.status === "loading" && <div className="skeleton mt-8 h-48 rounded-[22px]" />}
+      {state.status === "error" && <p className="mt-8 rounded-2xl border border-line bg-surface-2 p-4 text-sm text-ink-2">{state.error}</p>}
+      {state.status === "ready" && posts.length === 0 && (
+        <section className="card mt-8 p-6 text-center">
+          <Flask weight="fill" className="mx-auto size-8 text-accent" />
+          <p className="mt-3 text-lg font-semibold">{connected ? "Ainda não há posts publicados pelo Clipo" : "Conecte suas redes para começar"}</p>
+          <p className="mx-auto mt-1 max-w-lg text-sm text-ink-3">
+            {connected
+              ? "Exporte um corte e publique ou agende por lá. Depois de 3 posts de um mesmo tipo de gancho, o laboratório já mostra qual prende mais o seu público."
+              : "Com as redes conectadas, cada corte publicado vira um experimento: gancho, duração, legenda e horário."}
+          </p>
+          <a href={connected ? "/projetos" : "/conexoes"} className="btn btn-primary mt-4">
+            {connected ? "Ver meus cortes" : "Conectar redes"}
+          </a>
+        </section>
+      )}
+
+      {posts.length > 0 && (
+        <>
+          <section className="mt-8 grid gap-4 md:grid-cols-3">
+            <Finding
+              icon={<Trophy weight="fill" className="size-5" />}
+              tone="accent"
+              title={best ? `Ganchos de ${HOOKS[best.hook].label.toLowerCase()} vencem` : "Gancho campeão: ainda aprendendo"}
+              body={best ? `${fmt.mult(best.rel)} a sua mediana em ${best.n} posts.` : `Precisa de pelo menos 3 posts do mesmo tipo. Você tem ${posts.length} ${posts.length === 1 ? "post" : "posts"} com gancho registrado.`}
+            />
+            <Finding
+              icon={<Lightbulb weight="fill" className="size-5" />}
+              tone="butter"
+              title={bestDur ? `${bestDur.label} é a sua duração ideal` : "Duração ideal: ainda aprendendo"}
+              body={bestDur ? `Cortes nessa faixa renderam ${fmt.mult(bestDur.rel)} a sua mediana.` : "Publique cortes de tamanhos diferentes para comparar."}
+            />
+            <Finding
+              icon={<CheckCircle weight="fill" className="size-5" />}
+              tone="mint"
+              title={worst ? `${HOOKS[worst.hook].label} rende menos` : `${posts.length} ${posts.length === 1 ? "post analisado" : "posts analisados"}`}
+              body={worst ? `Ficou em ${fmt.mult(worst.rel)} a sua mediana. Teste abrir com outro tipo de frase.` : "Os números vêm direto das redes conectadas e atualizam sozinhos."}
+            />
+          </section>
+          <section className="mt-4 grid gap-4 lg:grid-cols-2">
+            <Card title="Por tipo de gancho" sub="Primeira frase do corte">
+              <RelBars rows={hooks.map((h) => ({ key: h.hook, label: HOOKS[h.hook].label, rel: h.rel, n: h.n, reliable: h.reliable, detail: `${h.n} posts` }))} />
+            </Card>
+            <Card title="Por duração" sub="Qual tamanho de corte segura mais">
+              {durations.length ? <RelBars rows={durations.map((d) => ({ key: d.key, label: d.label, rel: d.rel, n: d.n, reliable: d.n >= 3 }))} /> : <p className="text-sm text-ink-3">Sem dados de duração ainda.</p>}
+            </Card>
+            <Card title="Por estilo de legenda" sub="O visual também conta">
+              {styles.length ? <RelBars rows={styles.map((d) => ({ key: d.key, label: d.label, rel: d.rel, n: d.n, reliable: d.n >= 3 }))} /> : <p className="text-sm text-ink-3">Sem dados de estilo ainda.</p>}
+            </Card>
+            <Card title="Por dia e horário" sub="Quando seu público está mais ligado">
+              <Heatmap grid={grid} />
+            </Card>
+          </section>
+        </>
+      )}
+
+      <section className="card mt-4 p-5 sm:p-6">
+        <h2 className="flex items-center gap-2 text-lg font-semibold tracking-[-0.02em]">
+          <Sparkle weight="fill" className="size-5 text-butter" /> Como ler estes números
+        </h2>
+        <ul className="mt-4 grid gap-3 text-sm text-ink-2 md:grid-cols-3">
+          <li>
+            <strong className="text-ink">1,0x = a sua mediana.</strong> 2,0x significa que o post teve o dobro de views da mediana dos seus últimos 30 posts naquela rede.
+          </li>
+          <li>
+            <strong className="text-ink">Amostra mínima.</strong> Barras listradas têm menos de 3 posts — ainda é palpite, não conclusão.
+          </li>
+          <li>
+            <strong className="text-ink">Teste de verdade.</strong> Publique o mesmo corte com ganchos diferentes (em dias parecidos) para comparar só a primeira frase.
+          </li>
+        </ul>
+      </section>
+    </div>
+  );
 }
 
 function LabInner() {

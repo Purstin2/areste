@@ -12,7 +12,7 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
   const supportUrl = env.supportWhatsapp
     ? `https://wa.me/${env.supportWhatsapp.replace(/\D/g, "")}?text=${encodeURIComponent("Olá! Preciso de ajuda com meu acesso ao Clipo.")}`
     : "mailto:suporte@clipo.app";
-  const plansUrl = env.caktoCheckoutUrl || "/assinar";
+  const plansUrl = "/assinar";
 
   return (
     <main className="relative grid min-h-dvh lg:grid-cols-[1.08fr_1fr]">

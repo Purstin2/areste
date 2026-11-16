@@ -1,14 +1,19 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { motion } from "motion/react";
-import { Bell, Camera, CheckCircle, Circle, Copy, Key, Palette, UserCircle, WhatsappLogo } from "@phosphor-icons/react";
+import { Bell, Camera, CheckCircle, Circle, Copy, Key, MagicWand, Palette, UserCircle } from "@phosphor-icons/react";
 import { CaptionStylePicker } from "@/components/editor/CaptionStylePicker";
 import { Avatar } from "@/components/ui/Avatar";
 import { useToast } from "@/components/ui/Toast";
 import { captionFontClass } from "@/engine/captionFonts";
+import { styleById } from "@/engine/captions";
+import { EDIT_PRESETS, presetById } from "@/engine/presets";
 import type { IntegrationStatus } from "@/lib/env";
+import { askPermission, notifyPrefs, setNotifyPref, type NotifyKind } from "@/lib/notify";
 import { cn } from "@/lib/utils";
+
+type Brand = { captionStyle?: string; editPreset?: string; cta?: string; handle?: string; dictionary?: string; styleNote?: string; styleOverrides?: Record<string, unknown> | null };
 
 const TABS = [
   { id: "perfil", label: "Perfil", icon: UserCircle },
@@ -132,34 +137,7 @@ export function SettingsView({ user, status, webhookUrl, store }: Props) {
             </>
           )}
 
-          {tab === "marca" && (
-            <>
-              <Panel title="Estilo padrão de legenda" sub="Usado em todos os novos projetos">
-                <CaptionStylePicker value="marca-texto" onChange={() => toast({ title: "Estilo padrão atualizado" })} />
-              </Panel>
-              <Panel title="Identidade" sub="Cores, @ e chamada padrão">
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <label>
-                    <span className="label mb-2 block">Seu @ principal</span>
-                    <input className="input" placeholder="@seuperfil" />
-                  </label>
-                  <label>
-                    <span className="label mb-2 block">CTA padrão</span>
-                    <input className="input" defaultValue="Siga para mais dicas" />
-                  </label>
-                </div>
-                <p className="label mb-2 mt-4">Cores da marca</p>
-                <div className="flex gap-2">
-                  {["#FF5B3A", "#FFD447", "#5FE0A8", "#B79DFF", "#F4EDE4"].map((c) => (
-                    <span key={c} className="size-10 rounded-xl ring-1 ring-line-2" style={{ background: c }} />
-                  ))}
-                </div>
-              </Panel>
-              <Panel title="Dicionário" sub="Palavras que a transcrição costuma errar (seu nome, sua marca)">
-                <textarea className="input h-auto resize-none py-2.5 text-sm" rows={3} placeholder="Clipo, Bia Rocha, CDB, Nubank…" />
-              </Panel>
-            </>
-          )}
+          {tab === "marca" && <BrandKit demo={demo} />}
 
           {tab === "integracoes" && (
             <>
@@ -189,10 +167,10 @@ export function SettingsView({ user, status, webhookUrl, store }: Props) {
                     ["Login com Google", status.google, "Google Identity"],
                     ["Webhook Cakto", status.cakto, "segredo configurado"],
                     ["Transcrição", true, status.transcriptionProvider ?? "no aparelho (Whisper local)"],
-                    ["IA para títulos e ganchos", status.claude, "Claude"],
+                    ["IA que avalia cortes e escreve ganchos", status.ai, status.aiProvider ?? ""],
                     ["YouTube (dados públicos)", status.youtube, "YouTube Data API"],
-                    ["Armazenamento na nuvem", status.r2, "Cloudflare R2"],
-                    ["Publicação automática", status.late, "agregador de redes"],
+                    ["Armazenamento na nuvem", status.storage, "Vercel Blob"],
+                    ["Conexão e publicação nas redes", status.social, "Zernio (OAuth oficial de cada rede)"],
                     ["E-mails", status.email, "Resend"],
                   ].map(([label, on, detail]) => (
                     <li key={label as string} className="flex items-center gap-3 py-3 text-sm">
@@ -206,40 +184,145 @@ export function SettingsView({ user, status, webhookUrl, store }: Props) {
             </>
           )}
 
-          {tab === "notificacoes" && (
-            <Panel title="Avisos" sub="Saiba quando seus cortes ficarem prontos ou viralizarem">
-              {[
-                { label: "Cortes prontos", hint: "quando o processamento terminar", on: true },
-                { label: "Alerta de viral", hint: "quando um corte passar de 2x a sua média", on: true },
-                { label: "Lembrete de postagem", hint: "no horário agendado", on: true },
-                { label: "Resumo semanal", hint: "toda segunda às 9h", on: false },
-              ].map((n) => (
-                <NotifRow key={n.label} {...n} />
-              ))}
-              <label className="mt-4 block">
-                <span className="label mb-2 flex items-center gap-1.5">
-                  <WhatsappLogo weight="fill" className="size-4 text-mint" /> WhatsApp para avisos
-                </span>
-                <input className="input" placeholder="+55 (11) 90000-0000" inputMode="tel" />
-              </label>
-            </Panel>
-          )}
+          {tab === "notificacoes" && <Notifications />}
         </motion.div>
       </div>
     </div>
   );
 }
 
-function NotifRow({ label, hint, on: initial }: { label: string; hint: string; on: boolean }) {
-  const [on, setOn] = useState(initial);
+function Notifications() {
+  const [prefs, setPrefs] = useState<Record<NotifyKind, boolean>>({ ready: true, export: true });
+  const [perm, setPerm] = useState<string>("default");
+  useEffect(() => {
+    setPrefs(notifyPrefs());
+    setPerm(typeof Notification === "undefined" ? "unsupported" : Notification.permission);
+  }, []);
+  const rows: { kind: NotifyKind; label: string; hint: string }[] = [
+    { kind: "ready", label: "Cortes prontos", hint: "quando o Clipo terminar de processar um vídeo" },
+    { kind: "export", label: "Exportação concluída", hint: "quando o MP4 terminar de renderizar" },
+  ];
   return (
-    <button type="button" onClick={() => setOn(!on)} className="flex w-full items-center gap-3 border-b border-line py-3 text-left last:border-0" aria-pressed={on}>
-      <span className="flex-1">
-        <span className="block text-sm font-medium">{label}</span>
-        <span className="block text-xs text-ink-4">{hint}</span>
-      </span>
-      <span className="toggle" data-on={on} />
-    </button>
+    <Panel title="Avisos no navegador" sub="Para você poder trocar de aba enquanto o Clipo trabalha">
+      {perm !== "granted" && (
+        <div className="mb-3 rounded-xl border border-line bg-surface-2 p-3 text-sm">
+          {perm === "unsupported" ? (
+            "Este navegador não mostra notificações."
+          ) : perm === "denied" ? (
+            "As notificações estão bloqueadas para este site. Libere nas configurações do navegador (ícone de cadeado na barra de endereço)."
+          ) : (
+            <button type="button" className="btn btn-primary btn-sm" onClick={async () => setPerm(await askPermission())}>
+              <Bell className="size-4" /> Permitir notificações
+            </button>
+          )}
+        </div>
+      )}
+      {rows.map((n) => (
+        <button
+          key={n.kind}
+          type="button"
+          onClick={() => {
+            const v = !prefs[n.kind];
+            setNotifyPref(n.kind, v);
+            setPrefs((p) => ({ ...p, [n.kind]: v }));
+          }}
+          className="flex w-full items-center gap-3 border-b border-line py-3 text-left last:border-0"
+          aria-pressed={prefs[n.kind]}
+        >
+          <span className="flex-1">
+            <span className="block text-sm font-medium">{n.label}</span>
+            <span className="block text-xs text-ink-4">{n.hint}</span>
+          </span>
+          <span className="toggle" data-on={prefs[n.kind]} />
+        </button>
+      ))}
+      <p className="mt-3 text-xs text-ink-4">Lembretes de posts agendados chegam pelas próprias redes — o Clipo publica no horário marcado.</p>
+    </Panel>
+  );
+}
+
+function BrandKit({ demo }: { demo: boolean }) {
+  const toast = useToast();
+  const [brand, setBrand] = useState<Brand | null>(null);
+  const [saving, setSaving] = useState(false);
+  useEffect(() => {
+    fetch("/api/settings")
+      .then((r) => (r.ok ? r.json() : { brand: {} }))
+      .then((j: { brand?: Brand }) => setBrand(j.brand ?? {}))
+      .catch(() => setBrand({}));
+  }, []);
+
+  async function save(patch: Brand, quiet = false) {
+    setBrand((b) => ({ ...(b ?? {}), ...patch }));
+    try {
+      const kit = JSON.parse(localStorage.getItem("clipo-brand-kit") ?? "{}");
+      localStorage.setItem("clipo-brand-kit", JSON.stringify({ ...kit, ...patch }));
+    } catch {}
+    setSaving(true);
+    const r = await fetch("/api/settings", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ brand: patch }) }).catch(() => null);
+    setSaving(false);
+    if (!quiet) toast(r?.ok ? { title: demo ? "Salvo neste aparelho" : "Brand kit salvo", body: demo ? "Na conta real ele segue você em qualquer aparelho." : undefined } : { title: "Não foi possível salvar", tone: "error" });
+  }
+
+  if (!brand) return <div className="skeleton h-64 rounded-[22px]" />;
+  return (
+    <>
+      <Panel title="Receita de edição padrão" sub="Câmera, transições, sons e cor usados nos novos projetos">
+        <div className="grid gap-1.5 sm:grid-cols-2">
+          {EDIT_PRESETS.map((p) => (
+            <button
+              key={p.id}
+              type="button"
+              onClick={() => save({ editPreset: p.id })}
+              className={cn("rounded-xl border px-3 py-2 text-left transition-colors", (brand.editPreset ?? "viral") === p.id ? "border-accent bg-accent-soft" : "border-line hover:border-line-3")}
+            >
+              <span className="block text-sm font-semibold">{p.name}</span>
+              <span className="block text-[11px] text-ink-4">{p.description}</span>
+            </button>
+          ))}
+        </div>
+      </Panel>
+      {brand.styleNote && (
+        <Panel title="Estilo aprendido" sub="Do vídeo de referência que você enviou">
+          <div className="flex items-start gap-3">
+            <MagicWand weight="fill" className="mt-0.5 size-5 shrink-0 text-lilac" />
+            <p className="flex-1 text-sm text-ink-2">{brand.styleNote}</p>
+          </div>
+          <p className="mt-2 text-xs text-ink-4">
+            Base: {presetById(brand.editPreset ?? "viral").name} · legenda {styleById(brand.captionStyle ?? "marca-texto").name}
+          </p>
+          <button type="button" className="btn btn-ghost btn-sm mt-3" onClick={() => save({ styleNote: "", styleOverrides: null })}>
+            Esquecer este estilo
+          </button>
+        </Panel>
+      )}
+      <Panel title="Estilo padrão de legenda" sub={`Hoje: ${styleById(brand.captionStyle ?? "marca-texto").name}`}>
+        <CaptionStylePicker value={brand.captionStyle ?? "marca-texto"} onChange={(id) => save({ captionStyle: id })} />
+      </Panel>
+      <Panel title="Identidade" sub="Seu @ e a chamada que aparece no fim dos cortes">
+        <div className="grid gap-3 sm:grid-cols-2">
+          <label>
+            <span className="label mb-2 block">Seu @ principal</span>
+            <input className="input" placeholder="@seuperfil" defaultValue={brand.handle ?? ""} onBlur={(e) => e.target.value !== (brand.handle ?? "") && save({ handle: e.target.value.trim() })} />
+          </label>
+          <label>
+            <span className="label mb-2 block">CTA padrão</span>
+            <input className="input" placeholder="Siga para mais dicas" defaultValue={brand.cta ?? ""} maxLength={40} onBlur={(e) => e.target.value !== (brand.cta ?? "") && save({ cta: e.target.value.trim() })} />
+          </label>
+        </div>
+      </Panel>
+      <Panel title="Dicionário" sub="Palavras que a transcrição costuma errar (seu nome, sua marca, termos técnicos)">
+        <textarea
+          className="input h-auto resize-none py-2.5 text-sm"
+          rows={3}
+          placeholder="Clipo, Bia Rocha, CDB, Nubank…"
+          defaultValue={brand.dictionary ?? ""}
+          maxLength={600}
+          onBlur={(e) => e.target.value !== (brand.dictionary ?? "") && save({ dictionary: e.target.value.trim() })}
+        />
+        <p className="mt-2 text-xs text-ink-4">{saving ? "Salvando…" : "Salvo automaticamente ao sair do campo."}</p>
+      </Panel>
+    </>
   );
 }
 

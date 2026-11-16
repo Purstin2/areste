@@ -1,19 +1,24 @@
 "use client";
 
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   ArrowClockwise,
   ArrowCounterClockwise,
   ArrowLeft,
+  CaretLeft,
+  CaretRight,
   Check,
   ClosedCaptioning,
+  CloudArrowDown,
   CropIcon,
   DeviceMobile,
   Export,
   FrameCorners,
+  Lightning,
+  MagicWand,
   MusicNotes,
   Pause,
   Play,
@@ -21,25 +26,26 @@ import {
   SpeakerHigh,
   SpeakerSlash,
   TextAa,
-  Lightning,
 } from "@phosphor-icons/react";
 import { useSize } from "@/components/charts/useSize";
-import { useProject } from "@/components/projects/useProjects";
+import { useProject, type SourceState } from "@/components/projects/useProjects";
 import { useToast } from "@/components/ui/Toast";
 import { captionFontClass } from "@/engine/captionFonts";
 import type { CaptionFont } from "@/engine/captions";
 import { outputSize, resolveFonts } from "@/engine/compose";
 import { musicPreviewUrl } from "@/engine/music";
-import type { Clip, ClipEdits } from "@/engine/types";
+import { scoreLevel } from "@/engine/scoring";
+import type { Clip, ClipEdits, Format } from "@/engine/types";
 import { cn, fmt } from "@/lib/utils";
 import { ExportDialog } from "./ExportDialog";
-import { AudioPanel, CaptionsPanel, FramePanel, HookPanel, StylePanel, TrimPanel } from "./Panels";
-import { Timeline } from "./Timeline";
+import { AudioPanel, CaptionsPanel, EditPanel, FramePanel, HookPanel, StylePanel, TrimPanel } from "./Panels";
+import { segmentsOf, Timeline } from "./Timeline";
 import { useClipPlayer } from "./useClipPlayer";
 
 const TABS = [
-  { id: "style", label: "Estilo", icon: TextAa },
-  { id: "captions", label: "Legendas", icon: ClosedCaptioning },
+  { id: "style", label: "Legenda", icon: TextAa },
+  { id: "edit", label: "Edição", icon: MagicWand },
+  { id: "captions", label: "Texto", icon: ClosedCaptioning },
   { id: "frame", label: "Enquadrar", icon: CropIcon },
   { id: "hook", label: "Gancho", icon: Lightning },
   { id: "audio", label: "Áudio", icon: MusicNotes },
@@ -47,8 +53,10 @@ const TABS = [
 ] as const;
 type Tab = (typeof TABS)[number]["id"];
 
+type ProjectData = NonNullable<ReturnType<typeof useProject>["project"]>;
+
 export function Studio({ projectId, clipId }: { projectId: string; clipId: string }) {
-  const { project, fileUrl, updateClip } = useProject(projectId);
+  const { project, fileUrl, source, update, updateClip } = useProject(projectId);
   const clip = project?.clips.find((c) => c.id === clipId);
   const rootRef = useRef<HTMLDivElement>(null);
   const [fonts, setFonts] = useState<Record<CaptionFont, string> | null>(null);
@@ -76,7 +84,7 @@ export function Studio({ projectId, clipId }: { projectId: string; clipId: strin
 
   return (
     <div ref={rootRef} className={cn("min-h-dvh", captionFontClass)}>
-      <StudioInner project={project} clip={clip} fileUrl={fileUrl} fonts={fonts} updateClip={updateClip} />
+      <StudioInner project={project} clip={clip} fileUrl={fileUrl} source={source} fonts={fonts} update={update} updateClip={updateClip} />
     </div>
   );
 }
@@ -95,16 +103,21 @@ function StudioInner({
   project,
   clip,
   fileUrl,
+  source,
   fonts,
+  update,
   updateClip,
 }: {
-  project: NonNullable<ReturnType<typeof useProject>["project"]>;
+  project: ProjectData;
   clip: Clip;
   fileUrl: string | null;
+  source: SourceState;
   fonts: Record<CaptionFont, string> | null;
+  update: ReturnType<typeof useProject>["update"];
   updateClip: ReturnType<typeof useProject>["updateClip"];
 }) {
   const toast = useToast();
+  const router = useRouter();
   const search = useSearchParams();
   const [tab, setTab] = useState<Tab>("style");
   const [canvas, setCanvas] = useState<HTMLCanvasElement | null>(null);
@@ -112,12 +125,12 @@ function StudioInner({
   const [uiOverlay, setUiOverlay] = useState(false);
   const [muted, setMuted] = useState(false);
   const [exportOpen, setExportOpen] = useState(search.get("exportar") === "1");
-  const [saved, setSaved] = useState(true);
+  const [selected, setSelected] = useState<number | null>(null);
   const [aiEnabled, setAiEnabled] = useState(false);
   useEffect(() => {
     fetch("/api/config")
       .then((r) => (r.ok ? r.json() : null))
-      .then((c: { claude?: boolean } | null) => setAiEnabled(!!c?.claude))
+      .then((c: { ai?: boolean } | null) => setAiEnabled(!!c?.ai))
       .catch(() => {});
   }, []);
   const undo = useRef<ClipEdits[]>([]);
@@ -138,38 +151,84 @@ function StudioInner({
 
   useEffect(() => {
     if (video.current) video.current.muted = muted;
-  }, [muted, video]);
+  }, [muted, video, fileUrl]);
 
   // ---------- edits with undo/redo ----------
+  const editsRef = useRef(clip.edits);
+  editsRef.current = clip.edits;
+  const lastPush = useRef(0);
   const set = useCallback(
     (patch: Partial<ClipEdits>) => {
-      undo.current.push(structuredClone(clip.edits));
-      if (undo.current.length > 80) undo.current.shift();
-      redo.current = [];
-      setSaved(false);
+      // a slider drag is one undo step, not sixty
+      const now = performance.now();
+      if (now - lastPush.current > 600) {
+        undo.current.push(structuredClone(editsRef.current));
+        if (undo.current.length > 80) undo.current.shift();
+        redo.current = [];
+      }
+      lastPush.current = now;
       updateClip(clip.id, (c) => {
         c.edits = { ...c.edits, ...patch };
       });
-      window.setTimeout(() => setSaved(true), 450);
       force((n) => n + 1);
     },
-    [clip.edits, clip.id, updateClip],
+    [clip.id, updateClip],
   );
 
   const doUndo = useCallback(() => {
     const prev = undo.current.pop();
     if (!prev) return;
-    redo.current.push(structuredClone(clip.edits));
+    redo.current.push(structuredClone(editsRef.current));
     updateClip(clip.id, (c) => void (c.edits = prev));
+    lastPush.current = 0;
     force((n) => n + 1);
-  }, [clip.edits, clip.id, updateClip]);
+  }, [clip.id, updateClip]);
   const doRedo = useCallback(() => {
     const next = redo.current.pop();
     if (!next) return;
-    undo.current.push(structuredClone(clip.edits));
+    undo.current.push(structuredClone(editsRef.current));
     updateClip(clip.id, (c) => void (c.edits = next));
+    lastPush.current = 0;
     force((n) => n + 1);
-  }, [clip.edits, clip.id, updateClip]);
+  }, [clip.id, updateClip]);
+
+  // ---------- timeline editing ----------
+  const segments = segmentsOf(clip);
+  const playheadSrc = scene ? scene.timeline.toSource(tOut) : clip.start;
+
+  const split = useCallback(() => {
+    const t = Math.round(playheadSrc * 100) / 100;
+    const s0 = clip.start + clip.edits.trimStart;
+    const e0 = clip.end + clip.edits.trimEnd;
+    if (t < s0 + 0.25 || t > e0 - 0.25) return toast({ title: "Coloque o cursor dentro do corte", body: "Dividir funciona entre o início e o fim do trecho." });
+    if (clip.edits.splits.some((x) => Math.abs(x - t) < 0.15)) return;
+    lastPush.current = 0;
+    set({ splits: [...clip.edits.splits, t].sort((a, b) => a - b) });
+    const i = segmentsOf({ ...clip, edits: { ...clip.edits, splits: [...clip.edits.splits, t] } }).findIndex((sg) => t >= sg.s && t < sg.e);
+    setSelected(i >= 0 ? i : null);
+  }, [playheadSrc, clip, set, toast]);
+
+  const removeSegment = useCallback(
+    (i: number) => {
+      const sg = segments[i];
+      if (!sg || sg.cut) return;
+      if (segments.filter((x) => !x.cut).length <= 1) return toast({ title: "Esse é o último pedaço", body: "Não dá para apagar o corte inteiro — use Rejeitar na lista de cortes." });
+      lastPush.current = 0;
+      set({ manualCuts: [...clip.edits.manualCuts, { s: sg.s, e: sg.e }] });
+    },
+    [segments, clip.edits.manualCuts, set, toast],
+  );
+  const restoreSegment = useCallback(
+    (i: number) => {
+      const sg = segments[i];
+      if (!sg) return;
+      lastPush.current = 0;
+      set({ manualCuts: clip.edits.manualCuts.filter((c) => !(c.s >= sg.s - 0.02 && c.e <= sg.e + 0.02)) });
+    },
+    [segments, clip.edits.manualCuts, set],
+  );
+
+  useEffect(() => setSelected(null), [clip.id]);
 
   // ---------- keyboard ----------
   useEffect(() => {
@@ -183,12 +242,20 @@ function StudioInner({
         e.preventDefault();
         if (e.shiftKey) doRedo();
         else doUndo();
-      } else if (e.key === "ArrowRight") seekOut(Math.min(duration, tOut + 1));
-      else if (e.key === "ArrowLeft") seekOut(Math.max(0, tOut - 1));
+      } else if (e.key.toLowerCase() === "s" && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        split();
+      } else if ((e.key === "Delete" || e.key === "Backspace") && selected !== null) {
+        e.preventDefault();
+        if (segments[selected]?.cut) restoreSegment(selected);
+        else removeSegment(selected);
+      } else if (e.key === "Escape") setSelected(null);
+      else if (e.key === "ArrowRight") seekOut(Math.min(duration, tOut + (e.shiftKey ? 5 : 1)));
+      else if (e.key === "ArrowLeft") seekOut(Math.max(0, tOut - (e.shiftKey ? 5 : 1)));
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [toggle, doUndo, doRedo, seekOut, tOut, duration]);
+  }, [toggle, doUndo, doRedo, seekOut, tOut, duration, split, selected, segments, removeSegment, restoreSegment]);
 
   // ---------- music preview, synced to the player ----------
   const musicRef = useRef<HTMLAudioElement | null>(null);
@@ -219,11 +286,13 @@ function StudioInner({
     if (playing && !muted) {
       if (Math.abs(a.currentTime - tOut) > 0.35) a.currentTime = tOut % Math.max(1, a.duration || duration);
       if (a.paused) void a.play().catch(() => {});
-      const speaking = scene?.pages.some((p) => p.words.some((w) => {
-        const o = scene.timeline.toOutput(w.s);
-        const o2 = scene.timeline.toOutput(w.e);
-        return o !== null && o2 !== null && tOut >= o && tOut <= o2;
-      }));
+      const speaking = scene?.pages.some((p) =>
+        p.words.some((w) => {
+          const o = scene.timeline.toOutput(w.s);
+          const o2 = scene.timeline.toOutput(w.e);
+          return o !== null && o2 !== null && tOut >= o && tOut <= o2;
+        }),
+      );
       a.volume = Math.min(1, clip.edits.music.volume * (clip.edits.music.duck && speaking ? 0.35 : 1) * 1.6);
     } else if (!a.paused) a.pause();
   }, [playing, tOut, muted, scene, clip.edits.music]);
@@ -242,7 +311,7 @@ function StudioInner({
     const o = scene.timeline.toOutput(tSrc);
     if (o !== null) return seekOut(o);
     const next = scene.timeline.nextKept(tSrc);
-    seekOut(next !== null ? (scene.timeline.toOutput(next) ?? 0) : duration - 0.05);
+    seekOut(next !== null ? (scene.timeline.toOutput(next) ?? 0) : Math.max(0, duration - 0.05));
   };
 
   const onTrim = (edge: "start" | "end", tSrc: number) => {
@@ -255,19 +324,36 @@ function StudioInner({
     }
   };
 
+  const formatAll = (f: Format) => {
+    update((p) => {
+      for (const c of p.clips) {
+        c.edits.format = f;
+        if (f === "16:9") c.edits.captionY = 0.8;
+        else if (c.edits.captionY > 0.78) c.edits.captionY = 0.68;
+      }
+    });
+    toast({ title: `Todos os cortes em ${f}`, body: `${project.clips.length} cortes atualizados.` });
+  };
+
   const approve = () => {
     updateClip(clip.id, (c) => void (c.status = "approved"));
     toast({ title: "Corte aprovado", body: "Pronto para exportar ou agendar." });
   };
 
+  const idx = project.clips.findIndex((c) => c.id === clip.id);
+  const prevClip = project.clips[idx - 1];
+  const nextClip = project.clips[idx + 1];
+  const level = scoreLevel(clip.score);
+
   const panel = (
     <>
       {tab === "style" && <StylePanel edits={clip.edits} set={set} />}
+      {tab === "edit" && <EditPanel edits={clip.edits} set={set} />}
       {tab === "captions" && <CaptionsPanel project={project} clip={clip} scene={scene} set={set} onSeekSource={seekSource} />}
-      {tab === "frame" && <FramePanel edits={clip.edits} set={set} hasFaces={project.faces.some((f) => f.t >= clip.start && f.t <= clip.end)} />}
+      {tab === "frame" && <FramePanel edits={clip.edits} set={set} hasFaces={project.faces.some((f) => f.t >= clip.start && f.t <= clip.end)} onFormatAll={project.clips.length > 1 ? formatAll : undefined} />}
       {tab === "hook" && <HookPanel project={project} clip={clip} set={set} aiEnabled={aiEnabled} />}
       {tab === "audio" && <AudioPanel clip={clip} set={set} duration={duration} />}
-      {tab === "trim" && <TrimPanel clip={clip} set={set} />}
+      {tab === "trim" && <TrimPanel clip={clip} set={set} onSplit={split} onSeekSource={seekSource} />}
     </>
   );
 
@@ -290,29 +376,36 @@ function StudioInner({
             aria-label="Título do corte"
           />
           <p className="truncate text-[11px] text-ink-4">
-            {project.name} · nota {clip.score} · {saved ? "salvo no aparelho" : "salvando…"}
+            Corte {idx + 1} de {project.clips.length} · nota {clip.score} ({level.label.toLowerCase()}) · {fmt.time(duration)} · salvo automaticamente
           </p>
         </div>
-        <div className="hidden items-center gap-1 sm:flex">
-          <button type="button" onClick={doUndo} disabled={!undo.current.length} className="btn btn-soft btn-icon btn-sm" aria-label="Desfazer">
+        <div className="hidden items-center gap-1 md:flex">
+          <button type="button" disabled={!prevClip} onClick={() => prevClip && router.replace(`/studio/${project.id}/${prevClip.id}`)} className="btn btn-soft btn-icon btn-sm" aria-label="Corte anterior">
+            <CaretLeft className="size-4" />
+          </button>
+          <button type="button" disabled={!nextClip} onClick={() => nextClip && router.replace(`/studio/${project.id}/${nextClip.id}`)} className="btn btn-soft btn-icon btn-sm" aria-label="Próximo corte">
+            <CaretRight className="size-4" />
+          </button>
+          <span className="mx-1 h-5 w-px bg-line" />
+          <button type="button" onClick={doUndo} disabled={!undo.current.length} className="btn btn-soft btn-icon btn-sm" aria-label="Desfazer" title="Desfazer (Ctrl+Z)">
             <ArrowCounterClockwise className="size-4" />
           </button>
-          <button type="button" onClick={doRedo} disabled={!redo.current.length} className="btn btn-soft btn-icon btn-sm" aria-label="Refazer">
+          <button type="button" onClick={doRedo} disabled={!redo.current.length} className="btn btn-soft btn-icon btn-sm" aria-label="Refazer" title="Refazer (Ctrl+Shift+Z)">
             <ArrowClockwise className="size-4" />
           </button>
         </div>
         <button type="button" onClick={approve} className={cn("btn btn-sm hidden sm:inline-flex", clip.status === "approved" ? "bg-mint-soft text-mint" : "btn-ghost")}>
           <Check weight="bold" className="size-4" /> {clip.status === "approved" ? "Aprovado" : "Aprovar"}
         </button>
-        <button type="button" onClick={() => setExportOpen(true)} className="btn btn-primary btn-sm">
+        <button type="button" onClick={() => setExportOpen(true)} disabled={!fileUrl} className="btn btn-primary btn-sm">
           <Export weight="bold" className="size-4" /> Exportar
         </button>
       </header>
 
       <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
         {/* ---------- left: tabs + panel (desktop) ---------- */}
-        <aside className="hidden w-[360px] shrink-0 border-r border-line bg-bg-2 lg:flex">
-          <nav className="flex w-[72px] shrink-0 flex-col items-center gap-1 border-r border-line py-3">
+        <aside className="hidden w-[372px] shrink-0 border-r border-line bg-bg-2 lg:flex">
+          <nav className="flex w-[72px] shrink-0 flex-col items-center gap-1 overflow-y-auto border-r border-line py-3 no-scrollbar">
             {TABS.map((t) => {
               const Icon = t.icon;
               const on = tab === t.id;
@@ -331,8 +424,8 @@ function StudioInner({
             })}
           </nav>
           <div className="min-w-0 flex-1 overflow-y-auto">
-            <AnimatePresence mode="wait">
-              <motion.div key={tab} initial={{ opacity: 0, x: -8 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 8 }} transition={{ duration: 0.18 }}>
+            <AnimatePresence mode="wait" initial={false}>
+              <motion.div key={tab} initial={{ opacity: 0, x: -8 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 8 }} transition={{ duration: 0.16 }}>
                 {panel}
               </motion.div>
             </AnimatePresence>
@@ -341,9 +434,23 @@ function StudioInner({
 
         {/* ---------- center: preview ---------- */}
         <section className="flex min-h-0 min-w-0 flex-1 flex-col bg-[radial-gradient(80%_60%_at_50%_30%,color-mix(in_oklab,var(--surface-2)_70%,transparent),transparent_70%)]">
-          <div ref={boxRef} className="relative flex min-h-[46vh] flex-1 items-center justify-center p-3 lg:min-h-0">
+          <div ref={boxRef} className="relative flex min-h-[38vh] flex-1 items-center justify-center p-3 lg:min-h-0">
             <div className="relative overflow-hidden rounded-[18px] bg-black shadow-[0_30px_80px_-30px_rgba(0,0,0,0.8)] ring-1 ring-white/10" style={{ width: dispW, height: dispH }}>
               <canvas ref={setCanvas} className="absolute inset-0 size-full" onClick={toggle} />
+
+              {source.status !== "local" && !fileUrl && (
+                <div className="absolute inset-0 grid place-items-center bg-black/70 p-6 text-center text-sm text-white">
+                  {source.status === "downloading" ? (
+                    <div>
+                      <CloudArrowDown className="mx-auto size-7 text-butter" />
+                      <p className="mt-2 font-semibold">Baixando o vídeo da sua nuvem</p>
+                      <p className="mt-1 font-mono text-xs text-white/70">{Math.round(source.progress * 100)}%</p>
+                    </div>
+                  ) : (
+                    <p>O vídeo original não está neste aparelho nem na nuvem. Abra no aparelho onde você enviou o vídeo.</p>
+                  )}
+                </div>
+              )}
 
               {/* platform UI mock, to check what the app covers */}
               {uiOverlay && clip.edits.format !== "16:9" && (
@@ -389,7 +496,7 @@ function StudioInner({
                 </div>
               )}
 
-              {!playing && (
+              {!playing && fileUrl && (
                 <button type="button" onClick={toggle} className="absolute left-1/2 top-1/2 grid size-14 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full bg-black/45 text-white backdrop-blur transition-transform hover:scale-105" aria-label="Reproduzir">
                   <Play weight="fill" className="size-6" />
                 </button>
@@ -409,16 +516,31 @@ function StudioInner({
             <button type="button" onClick={() => setMuted((m) => !m)} className="btn btn-soft btn-icon btn-sm" aria-label="Som">
               {muted ? <SpeakerSlash className="size-4" /> : <SpeakerHigh className="size-4" />}
             </button>
-            <button type="button" onClick={() => setSafe((s) => !s)} className={cn("btn btn-icon btn-sm", safe ? "bg-butter-soft text-butter" : "btn-soft")} aria-label="Áreas seguras" title="Áreas seguras">
+            <button type="button" onClick={() => setSafe((s) => !s)} className={cn("btn btn-icon btn-sm hidden sm:inline-flex", safe ? "bg-butter-soft text-butter" : "btn-soft")} aria-label="Áreas seguras" title="Áreas seguras">
               <FrameCorners className="size-4" />
             </button>
-            <button type="button" onClick={() => setUiOverlay((s) => !s)} className={cn("btn btn-icon btn-sm", uiOverlay ? "bg-butter-soft text-butter" : "btn-soft")} aria-label="Simular interface do app" title="Simular interface do TikTok/Reels">
+            <button type="button" onClick={() => setUiOverlay((s) => !s)} className={cn("btn btn-icon btn-sm hidden sm:inline-flex", uiOverlay ? "bg-butter-soft text-butter" : "btn-soft")} aria-label="Simular interface do app" title="Simular interface do TikTok/Reels">
               <DeviceMobile className="size-4" />
             </button>
           </div>
 
-          {/* mobile tabs + panel */}
+          {/* mobile: timeline + tabs + panel */}
           <div className="border-t border-line lg:hidden">
+            <div className="px-3 pt-2 md:hidden">
+              <Timeline
+                project={project}
+                clip={clip}
+                scene={scene}
+                tOut={tOut}
+                selected={selected}
+                onSelect={setSelected}
+                onSeekSource={seekSource}
+                onTrim={onTrim}
+                onSplit={split}
+                onDelete={removeSegment}
+                onRestore={restoreSegment}
+              />
+            </div>
             <div className="no-scrollbar flex gap-1 overflow-x-auto px-2 py-2">
               {TABS.map((t) => {
                 const Icon = t.icon;
@@ -430,14 +552,26 @@ function StudioInner({
                 );
               })}
             </div>
-            <div className="max-h-[40vh] overflow-y-auto">{panel}</div>
+            <div className="max-h-[38vh] overflow-y-auto">{panel}</div>
           </div>
         </section>
       </div>
 
       {/* ---------- timeline ---------- */}
       <footer className="hidden shrink-0 border-t border-line bg-bg-2 px-3 py-3 md:block">
-        <Timeline project={project} clip={clip} scene={scene} tOut={tOut} onSeekSource={seekSource} onTrim={onTrim} />
+        <Timeline
+          project={project}
+          clip={clip}
+          scene={scene}
+          tOut={tOut}
+          selected={selected}
+          onSelect={setSelected}
+          onSeekSource={seekSource}
+          onTrim={onTrim}
+          onSplit={split}
+          onDelete={removeSegment}
+          onRestore={restoreSegment}
+        />
       </footer>
 
       <ExportDialog
@@ -446,7 +580,13 @@ function StudioInner({
         project={project}
         clip={clip}
         fonts={fonts}
-        onDone={() => updateClip(clip.id, (c) => void (c.status = "exported"))}
+        onDone={(exportUrl) =>
+          updateClip(clip.id, (c) => {
+            c.status = "exported";
+            c.exportedAt = new Date().toISOString();
+            if (exportUrl) c.exportUrl = exportUrl;
+          })
+        }
       />
     </div>
   );

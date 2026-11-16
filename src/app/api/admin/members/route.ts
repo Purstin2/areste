@@ -2,7 +2,9 @@ import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { statusForEvent } from "@/lib/cakto";
 import { listMembers, setMemberStatus, type Member, type MemberStatus } from "@/lib/members";
+import { planById, planFromName } from "@/lib/plans";
 import { getSession } from "@/lib/session";
+import { getUsage } from "@/lib/usage";
 import type { WebhookLog } from "@/app/api/webhooks/cakto/route";
 
 function mask(email: string) {
@@ -17,9 +19,16 @@ export async function GET() {
   }
   const [members, logs] = await Promise.all([listMembers(), db.list<WebhookLog>("webhooks", 60)]);
   const safe = session.role === "demo";
+  // this month's usage and what it would cost on Groq's paid tier (whisper-large-v3-turbo, US$ 0.04/h)
+  const usage = await Promise.all(members.map((m) => getUsage(m.email).catch(() => null)));
   return NextResponse.json({
     store: db.kind,
-    members: members.map((m) => (safe ? { ...m, email: mask(m.email), phone: undefined } : m)),
+    members: members.map((m, i) => {
+      const seconds = usage[i]?.seconds ?? 0;
+      const plan = planById(planFromName(m.plan));
+      const row = { ...m, usage: { seconds, limitSeconds: plan.hours * 3600, costUsd: Math.round((seconds / 3600) * 0.04 * 1000) / 1000, plan: plan.name } };
+      return safe ? { ...row, email: mask(m.email), phone: undefined } : row;
+    }),
     logs: logs.map((l) => (safe && l.email ? { ...l, email: mask(l.email) } : l)),
   });
 }

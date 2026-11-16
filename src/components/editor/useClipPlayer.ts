@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CaptionFont } from "@/engine/captions";
 import { buildScene, drawFrame, ensureFonts, type Scene } from "@/engine/compose";
 import { cropPath } from "@/engine/face";
+import { createSfxPlayer } from "@/engine/sfx";
 import type { Clip, Project } from "@/engine/types";
 
 type Options = {
@@ -37,6 +38,11 @@ export function useClipPlayer({ project, clip, fileUrl, canvas, width, height, f
   );
   const sceneRef = useRef(scene);
   sceneRef.current = scene;
+  const sfx = useRef<ReturnType<typeof createSfxPlayer> | null>(null);
+  useEffect(() => {
+    sfx.current = createSfxPlayer();
+    return () => sfx.current?.close();
+  }, []);
 
   // one hidden video element per player
   useEffect(() => {
@@ -94,6 +100,7 @@ export function useClipPlayer({ project, clip, fileUrl, canvas, width, height, f
     if (!v || !s) return;
     v.currentTime = s.timeline.toSource(t);
     setTOut(t);
+    sfx.current?.reset(t);
     const onSeeked = () => {
       draw();
       v.removeEventListener("seeked", onSeeked);
@@ -124,7 +131,10 @@ export function useClipPlayer({ project, clip, fileUrl, canvas, width, height, f
           return;
         }
       } else v.currentTime = next;
-    } else setTOut(out);
+    } else {
+      setTOut(out);
+      if (!v.muted) void sfx.current?.tick(out, s.clip.edits.sfx, s.sfx);
+    }
     draw();
     rafRef.current = requestAnimationFrame(tick);
   }, [draw, loop, onEnded]);
@@ -134,6 +144,7 @@ export function useClipPlayer({ project, clip, fileUrl, canvas, width, height, f
     const s = sceneRef.current;
     if (!v || !s) return;
     if (s.timeline.toOutput(v.currentTime) === null) v.currentTime = s.timeline.ranges[0].s;
+    sfx.current?.reset(s.timeline.toOutput(v.currentTime) ?? 0);
     try {
       await v.play();
       setPlaying(true);

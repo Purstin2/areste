@@ -41,7 +41,7 @@ export function parseCakto(body: unknown): CaktoParsed {
     email: email ? String(email) : null,
     name: (customer.name as string) ?? undefined,
     phone: (customer.phone as string) ?? undefined,
-    plan: ((offer.name ?? product.name) as string) ?? undefined,
+    plan: ((product.name ?? offer.name) as string) ?? undefined,
     secret: (root.secret ?? findKey(root, "secret")) as string | undefined,
     orderId: (data.id ?? data.refId) as string | undefined,
   };

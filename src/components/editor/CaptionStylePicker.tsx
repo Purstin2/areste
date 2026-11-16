@@ -1,43 +1,68 @@
 "use client";
 
 import { useState } from "react";
-import { CAPTION_STYLES, type CaptionStyle } from "@/engine/captions";
+import { CAPTION_STYLES, CAPTION_TAGS, type CaptionStyle, type CaptionTag } from "@/engine/captions";
 import { CAPTION_FONT_VARS } from "@/engine/captionFonts";
 import { cn } from "@/lib/utils";
 
-const TAGS = ["Todos", "Destaque", "Clássico", "Divertido", "Story"] as const;
-
+/** A CSS approximation of the canvas caption, good enough to choose a style. */
 export function StyleSwatch({ style, sample = "Seu gancho aqui" }: { style: CaptionStyle; sample?: string }) {
   const words = (style.uppercase ? sample.toUpperCase() : sample).split(" ");
   const active = Math.min(1, words.length - 1);
+  const fx = style.active.kind;
+  const strokeW = style.stroke ? Math.max(1, style.stroke.width * 9) : 0;
   return (
     <span
-      className="inline-flex flex-wrap justify-center gap-x-[0.28em] leading-[1.05]"
+      className="inline-flex flex-wrap items-center justify-center gap-x-[0.28em] gap-y-[0.12em] leading-[1.08]"
       style={{
         fontFamily: `var(${CAPTION_FONT_VARS[style.font]})`,
         fontWeight: style.weight,
-        fontSize: style.font === "bebas" || style.font === "anton" ? "1.15em" : "1em",
+        fontStyle: style.italic ? "italic" : undefined,
+        letterSpacing: style.spacing ? `${style.spacing}em` : undefined,
+        fontSize: ["bebas", "anton", "teko", "oswald", "bangers"].includes(style.font) ? "1.15em" : "1em",
         color: style.color,
-        textShadow: style.shadow ? `0 ${style.shadow.y * 20}px ${style.shadow.blur * 20}px ${style.shadow.color}` : undefined,
-        WebkitTextStroke: style.stroke ? `${Math.max(1, style.stroke.width * 9)}px ${style.stroke.color}` : undefined,
+        textShadow: style.glow
+          ? `0 0 10px ${style.glow}, 0 0 2px ${style.glow}`
+          : style.shadow
+            ? `${(style.shadow.x ?? 0) * 20}px ${style.shadow.y * 20}px ${style.shadow.blur * 20}px ${style.shadow.color}`
+            : undefined,
+        WebkitTextStroke: strokeW ? `${strokeW}px ${style.stroke!.color}` : undefined,
         paintOrder: "stroke fill",
         background: style.block ? style.block.color : undefined,
         padding: style.block ? "0.1em 0.35em" : undefined,
-        borderRadius: style.block ? "0.3em" : undefined,
+        borderRadius: style.block ? `${style.block.radius}em` : undefined,
+        transform: style.rotate ? `rotate(${style.rotate}deg)` : undefined,
       }}
     >
       {words.map((w, i) => {
-        const isActive = i === active;
+        const on = i === active;
+        const boxed = on && (fx === "box" || fx === "invert" || fx === "pill" || fx === "marker");
+        const color = on
+          ? fx === "color" || fx === "glow"
+            ? style.active.color
+            : boxed
+              ? (style.active.text ?? "#000")
+              : fx === "fill"
+                ? style.active.color
+                : undefined
+          : style.dim && i > active
+            ? style.dim
+            : undefined;
         return (
           <span
             key={i}
             style={{
-              color: isActive && style.active.kind === "color" ? style.active.color : isActive && style.active.kind === "box" ? style.active.text : style.dim && i > active ? style.dim : undefined,
-              background: isActive && style.active.kind === "box" ? style.active.color : undefined,
-              WebkitTextStroke: isActive && style.active.kind === "box" ? "0" : undefined,
-              padding: isActive && style.active.kind === "box" ? "0 0.12em" : undefined,
-              borderRadius: "0.15em",
-              textDecoration: isActive && style.active.kind === "underline" ? `underline ${style.active.color} 0.12em` : undefined,
+              color,
+              background: boxed ? (fx === "pill" ? style.active.color : style.active.color) : fx === "gradient" && on ? `linear-gradient(90deg, ${style.active.color}, ${style.active.color2 ?? style.active.color})` : undefined,
+              WebkitBackgroundClip: fx === "gradient" && on ? "text" : undefined,
+              WebkitTextFillColor: fx === "gradient" && on ? "transparent" : undefined,
+              WebkitTextStroke: boxed ? "0" : fx === "outline" && on ? `${Math.max(2, strokeW + 2)}px ${style.active.color}` : undefined,
+              textShadow: fx === "glow" && on ? `0 0 12px ${style.active.color}` : undefined,
+              padding: boxed ? "0 0.14em" : undefined,
+              borderRadius: fx === "pill" ? "999px" : fx === "marker" ? "0.08em" : "0.15em",
+              transform: on && style.active.scale > 1 ? `scale(${Math.min(1.15, style.active.scale)})` : fx === "marker" && on ? "rotate(-2deg)" : undefined,
+              display: "inline-block",
+              textDecoration: fx === "underline" && on ? `underline ${style.active.color} 0.12em` : undefined,
               textUnderlineOffset: "0.18em",
             }}
           >
@@ -50,23 +75,25 @@ export function StyleSwatch({ style, sample = "Seu gancho aqui" }: { style: Capt
 }
 
 export function CaptionStylePicker({ value, onChange, compact = false }: { value: string; onChange: (id: string) => void; compact?: boolean }) {
-  const [tag, setTag] = useState<(typeof TAGS)[number]>("Todos");
+  const [tag, setTag] = useState<"Todos" | CaptionTag>("Todos");
   const list = CAPTION_STYLES.filter((s) => tag === "Todos" || s.tag === tag);
   return (
-    <div>
-      <div className="no-scrollbar -mx-1 mb-3 flex gap-1.5 overflow-x-auto px-1">
-        {TAGS.map((t) => (
+    <div className="min-w-0">
+      <div className="mb-3 flex flex-wrap gap-1.5">
+        {(["Todos", ...CAPTION_TAGS] as const).map((t) => (
           <button
             key={t}
             type="button"
             onClick={() => setTag(t)}
-            className={cn("chip shrink-0 cursor-pointer transition-colors", tag === t ? "border-transparent bg-ink text-bg" : "hover:border-line-3")}
+            aria-pressed={tag === t}
+            className={cn("chip h-7 cursor-pointer px-2.5 text-[12px] transition-colors", tag === t ? "border-transparent bg-ink text-bg" : "hover:border-line-3")}
           >
             {t}
+            {t === "Todos" && <span className="ml-1 font-mono text-[10px] opacity-60">{CAPTION_STYLES.length}</span>}
           </button>
         ))}
       </div>
-      <div className={cn("grid gap-2", compact ? "grid-cols-2" : "grid-cols-2 sm:grid-cols-3")}>
+      <div className={cn("grid gap-2", compact ? "grid-cols-2" : "grid-cols-2 sm:grid-cols-3 lg:grid-cols-4")}>
         {list.map((s) => {
           const on = s.id === value;
           return (
@@ -75,11 +102,12 @@ export function CaptionStylePicker({ value, onChange, compact = false }: { value
               type="button"
               onClick={() => onChange(s.id)}
               className={cn(
-                "group relative grid h-[76px] place-items-center overflow-hidden rounded-2xl border px-2 text-[15px] transition-all",
+                "group relative grid h-[78px] place-items-center overflow-hidden rounded-2xl border px-2 text-[15px] transition-all",
                 on ? "border-accent ring-2 ring-accent/40" : "border-line hover:border-line-3",
               )}
               style={{ background: "radial-gradient(120% 120% at 30% 0%, #5a463a 0%, #2a211c 55%, #171210 100%)" }}
               aria-pressed={on}
+              title={s.name}
             >
               <StyleSwatch style={s} sample={s.name} />
               {s.isNew && <span className="absolute left-1.5 top-1.5 rounded-full bg-accent px-1.5 text-[9px] font-bold uppercase text-accent-ink">novo</span>}

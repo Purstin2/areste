@@ -27,6 +27,8 @@ export function buildTimeline(project: Pick<Project, "silences" | "retakes" | "w
     }
   }
   if (project.settings.removeRetakes) cuts.push(...project.retakes);
+  // ranges the creator deleted by hand in the timeline
+  for (const m of e.manualCuts ?? []) cuts.push({ s: m.s, e: m.e });
   if (project.settings.removeFillers) {
     for (const i of project.fillers) {
       const w = project.words[i];

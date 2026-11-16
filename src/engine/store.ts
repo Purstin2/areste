@@ -1,9 +1,11 @@
 "use client";
 
+import { deleteCloudProject, syncProject } from "./cloud";
+import { migrateEdits } from "./presets";
 import type { Project } from "./types";
 
 // Minimal IndexedDB wrapper: projects (JSON) + source files (Blob) live on the
-// creator's device. Nothing heavy ever touches our servers.
+// creator's device, and are mirrored to the cloud when the account allows it.
 
 const DB = "clipo";
 const VERSION = 1;
@@ -33,37 +35,55 @@ async function tx<T>(store: string, mode: IDBTransactionMode, fn: (s: IDBObjectS
   });
 }
 
-const listeners = new Set<() => void>();
-export function onProjectsChange(fn: () => void) {
+const listeners = new Set<(origin?: string) => void>();
+/** `origin` lets a screen ignore the echo of its own saves. */
+export function onProjectsChange(fn: (origin?: string) => void) {
   listeners.add(fn);
   return () => listeners.delete(fn);
 }
-function emit() {
-  listeners.forEach((fn) => fn());
+function emit(origin?: string) {
+  listeners.forEach((fn) => fn(origin));
   try {
     new BroadcastChannel("clipo-projects").postMessage("change");
   } catch {}
 }
 
+/** Fills fields added in newer versions so old projects keep working. */
+export function migrateProject(p: Project): Project {
+  return {
+    ...p,
+    settings: { ...p.settings, editPreset: p.settings.editPreset ?? "viral" },
+    clips: p.clips.map((c) => ({ ...c, edits: migrateEdits(c.edits) })),
+  };
+}
+
 export async function listProjects(): Promise<Project[]> {
   const all = await tx<Project[]>("projects", "readonly", (s) => s.getAll());
-  return (all ?? []).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  return (all ?? []).map(migrateProject).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
 export async function getProject(id: string): Promise<Project | undefined> {
-  return tx<Project | undefined>("projects", "readonly", (s) => s.get(id));
+  const p = await tx<Project | undefined>("projects", "readonly", (s) => s.get(id));
+  return p ? migrateProject(p) : undefined;
 }
 
-export async function saveProject(p: Project) {
+export async function saveProject(p: Project, opts: { sync?: boolean; origin?: string } = {}) {
+  // a screen holding an older copy must not erase a finished cloud backup
+  if (p.cloud?.status !== "done") {
+    const prev = await tx<Project | undefined>("projects", "readonly", (s) => s.get(p.id)).catch(() => undefined);
+    if (prev?.cloud?.status === "done") p.cloud = prev.cloud;
+  }
   p.updatedAt = new Date().toISOString();
   await tx("projects", "readwrite", (s) => s.put(p));
-  emit();
+  emit(opts.origin);
+  if (opts.sync !== false) syncProject(p);
 }
 
 export async function deleteProject(id: string) {
   await tx("projects", "readwrite", (s) => s.delete(id));
   await tx("files", "readwrite", (s) => s.delete(id));
   emit();
+  await deleteCloudProject(id);
 }
 
 export async function saveFile(id: string, file: Blob) {

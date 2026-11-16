@@ -7,24 +7,49 @@ export type FaceSample = { t: number; x: number; y: number; w: number; h: number
 export type Format = "9:16" | "16:9" | "1:1" | "4:5";
 export type ClipLength = "auto" | "short" | "medium" | "long" | "xl";
 export type Layout = "fill" | "blur" | "split";
+export type ZoomMode = "off" | "punch" | "emphasis" | "push" | "mix";
+export type Transition = "none" | "flash" | "zoom" | "whip" | "glitch" | "fade";
+export type SfxPack = "off" | "suave" | "viral" | "gamer";
+export type FilterId = "natural" | "vibrante" | "quente" | "frio" | "cinema" | "pb" | "retro" | "drama";
+export type HookStyle = "card" | "banner" | "sticker" | "neon" | "minimal";
 
 export type ClipStatus = "pending" | "approved" | "rejected" | "exported" | "scheduled" | "published";
 
+/** 0–10 each. Absolute, never normalised against the other clips. */
+export type ScoreBreakdown = { hook: number; clarity: number; value: number; pace: number; fit: number };
+
+export type ClipScore = {
+  total: number; // 0–100
+  breakdown: ScoreBreakdown;
+  source: "regras" | "ia";
+  strengths: string[];
+  weaknesses: string[];
+};
+
 export type ClipEdits = {
   format: Format;
+  preset: string;
   captionStyle: string;
   captionY: number; // 0..1 of frame height (center of caption block)
   captionScale: number;
   wordsPerPage: number;
   uppercase: boolean;
   emojis: boolean;
+  keywordHighlight: boolean;
   hookTitle: string;
   showHookTitle: boolean;
+  hookStyle: HookStyle;
   layout: Layout;
   background?: string; // split layout: bottom half
   reframe: "auto" | "center" | "manual";
   manualX: number; // 0..1 crop center when manual
-  zoomPunch: boolean;
+  zoomMode: ZoomMode;
+  zoomStrength: number; // 0..1
+  transition: Transition;
+  sfx: SfxPack;
+  filter: FilterId;
+  vignette: boolean;
+  grain: boolean;
   removeSilence: boolean;
   minSilence: number; // seconds
   progressBar: boolean;
@@ -34,7 +59,8 @@ export type ClipEdits = {
   hiddenWords: number[];
   trimStart: number; // seconds, offsets relative to clip.start/end
   trimEnd: number;
-  sfx: boolean;
+  manualCuts: Range[]; // source ranges deleted in the timeline
+  splits: number[]; // source times where the user split the clip
 };
 
 export type Clip = {
@@ -43,12 +69,16 @@ export type Clip = {
   end: number;
   title: string;
   hook: HookType;
-  score: number;
+  score: number; // = scoreInfo.total, kept for sorting
+  scoreInfo?: ClipScore;
   reasons: string[];
+  hookLine?: string; // on-screen hook suggested by the AI
   status: ClipStatus;
   feedback?: "up" | "down";
   scheduledAt?: string;
   platforms?: string[];
+  exportUrl?: string;
+  exportedAt?: string;
   edits: ClipEdits;
 };
 
@@ -57,6 +87,7 @@ export type ProjectSettings = {
   clipLength: ClipLength;
   format: Format;
   captionStyle: string;
+  editPreset: string;
   faceTracking: boolean;
   removeSilence: boolean;
   removeFillers: boolean;
@@ -65,7 +96,14 @@ export type ProjectSettings = {
   maxClips: number;
   useAI?: boolean;
   wholeVideo?: boolean;
+  cloud?: boolean;
+  cta?: string;
+  dictionary?: string; // names and jargon the transcriber should spell right
+  styleOverrides?: Partial<ClipEdits>; // learned from a reference video / brand kit
+  styleNote?: string;
 };
+
+export type CloudState = { status: "uploading" | "done" | "error"; progress?: number; url?: string; error?: string };
 
 export type Project = {
   id: string;
@@ -84,7 +122,9 @@ export type Project = {
   retakes: Range[]; // ranges of repeated takes (to remove)
   clips: Clip[];
   transcriptSource: "whisper" | "local" | "none";
+  aiProvider?: string;
   thumb?: string; // small jpeg data url
+  cloud?: CloudState;
 };
 
 export const LENGTH_PRESETS: Record<ClipLength, { label: string; hint: string; min: number; max: number; ideal: number }> = {
@@ -96,31 +136,3 @@ export const LENGTH_PRESETS: Record<ClipLength, { label: string; hint: string; m
 };
 
 export const FORMAT_RATIO: Record<Format, number> = { "9:16": 9 / 16, "16:9": 16 / 9, "1:1": 1, "4:5": 4 / 5 };
-
-export function defaultEdits(settings: ProjectSettings, title: string): ClipEdits {
-  return {
-    format: settings.format,
-    captionStyle: settings.captionStyle,
-    captionY: settings.format === "16:9" ? 0.8 : 0.68,
-    captionScale: 1,
-    wordsPerPage: 3,
-    uppercase: true,
-    emojis: false,
-    hookTitle: title,
-    showHookTitle: true,
-    layout: "fill",
-    reframe: settings.faceTracking ? "auto" : "center",
-    manualX: 0.5,
-    zoomPunch: true,
-    removeSilence: settings.removeSilence,
-    minSilence: 0.45,
-    progressBar: true,
-    cta: { enabled: true, text: "Siga para mais dicas", style: "pill" },
-    music: { track: null, volume: 0.18, duck: true },
-    wordEdits: {},
-    hiddenWords: [],
-    trimStart: 0,
-    trimEnd: 0,
-    sfx: false,
-  };
-}

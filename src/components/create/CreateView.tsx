@@ -1,13 +1,16 @@
 "use client";
 
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   ArrowRight,
+  BookOpenText,
   Broom,
   CheckCircle,
   ClosedCaptioning,
+  CloudArrowDown,
   FilmStrip,
   FileVideo,
   Link as LinkIcon,
@@ -21,10 +24,16 @@ import {
   X,
   YoutubeLogo,
 } from "@phosphor-icons/react";
+import { hours, refreshUsage, useUsage } from "@/components/shell/useUsage";
 import { CaptionStylePicker } from "@/components/editor/CaptionStylePicker";
 import { captionFontClass } from "@/engine/captionFonts";
+import { styleById } from "@/engine/captions";
+import { downloadToBlob } from "@/engine/cloud";
 import { processVideo, STAGES, type Progress, type StageKey } from "@/engine/pipeline";
-import { LENGTH_PRESETS, type ClipLength, type Format, type ProjectSettings } from "@/engine/types";
+import { EDIT_PRESETS, presetById } from "@/engine/presets";
+import { analyzeReference } from "@/engine/reference";
+import { LENGTH_PRESETS, type ClipEdits, type ClipLength, type Format, type ProjectSettings } from "@/engine/types";
+import { askPermission, notify } from "@/lib/notify";
 import { cn, fmt } from "@/lib/utils";
 
 const ROTATING = ["10 cortes virais", "uma semana de posts", "legendas karaokê", "Reels, TikTok e Shorts"];
@@ -50,6 +59,7 @@ const DEFAULTS: ProjectSettings = {
   clipLength: "auto",
   format: "9:16",
   captionStyle: "marca-texto",
+  editPreset: "viral",
   faceTracking: true,
   removeSilence: true,
   removeFillers: true,
@@ -58,9 +68,22 @@ const DEFAULTS: ProjectSettings = {
   maxClips: 10,
 };
 
-export function CreateView({ transcription, provider, ai = false }: { transcription: boolean; provider: string | null; ai?: boolean }) {
+const BRAND_KEY = "clipo-brand-kit";
+type BrandKit = Partial<Pick<ProjectSettings, "captionStyle" | "editPreset" | "dictionary" | "cta" | "styleOverrides" | "styleNote" | "format">>;
+
+function loadKit(): BrandKit {
+  try {
+    return JSON.parse(localStorage.getItem(BRAND_KEY) ?? "{}") as BrandKit;
+  } catch {
+    return {};
+  }
+}
+
+export function CreateView({ transcription, provider, ai = false, aiProvider }: { transcription: boolean; provider: string | null; ai?: boolean; aiProvider?: string | null }) {
   const router = useRouter();
+  const usage = useUsage();
   const [file, setFile] = useState<File | null>(null);
+  const [cloudUrl, setCloudUrl] = useState<string | null>(null);
   const [url, setUrl] = useState<string | null>(null);
   const [duration, setDuration] = useState<number | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -71,16 +94,31 @@ export function CreateView({ transcription, provider, ai = false }: { transcript
   const [rot, setRot] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
 
+  // the brand kit (saved in Settings) pre-fills the choices
+  useEffect(() => {
+    const kit = loadKit();
+    fetch("/api/settings")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j: { brand?: BrandKit } | null) => {
+        const merged = { ...kit, ...(j?.brand ?? {}) };
+        setSettings((s) => ({ ...s, ...Object.fromEntries(Object.entries(merged).filter(([, v]) => v !== undefined && v !== null && v !== "")) }));
+      })
+      .catch(() => setSettings((s) => ({ ...s, ...kit })));
+  }, []);
+
   useEffect(() => {
     const t = setInterval(() => setRot((r) => (r + 1) % ROTATING.length), 2600);
     return () => clearInterval(t);
   }, []);
 
-  useEffect(() => () => {
-    if (url) URL.revokeObjectURL(url);
-  }, [url]);
+  useEffect(
+    () => () => {
+      if (url) URL.revokeObjectURL(url);
+    },
+    [url],
+  );
 
-  const pick = useCallback((f: File | undefined | null) => {
+  const pick = useCallback((f: File | undefined | null, fromCloud?: string) => {
     if (!f) return;
     if (!f.type.startsWith("video/") && !/\.(mp4|mov|m4v|webm|mkv)$/i.test(f.name)) {
       setError("Envie um arquivo de vídeo (MP4, MOV ou WebM).");
@@ -88,6 +126,7 @@ export function CreateView({ transcription, provider, ai = false }: { transcript
     }
     setError(null);
     setFile(f);
+    setCloudUrl(fromCloud ?? null);
     setUrl(URL.createObjectURL(f));
     setDuration(null);
   }, []);
@@ -95,35 +134,47 @@ export function CreateView({ transcription, provider, ai = false }: { transcript
   function applyRecipe(id: RecipeId) {
     setRecipe(id);
     setSettings((s) => {
-      if (id === "whole") return { ...s, wholeVideo: true, clipLength: "medium", maxClips: 99 };
+      // the format the creator picked is never changed behind their back
+      if (id === "whole") return { ...s, wholeVideo: true, clipLength: s.clipLength === "auto" ? "medium" : s.clipLength, maxClips: 99 };
       s = { ...s, wholeVideo: false };
       if (id === "clean") return { ...s, clipLength: "xl", maxClips: 3, removeSilence: true, removeFillers: true, removeRetakes: true };
       if (id === "captions") return { ...s, clipLength: "xl", maxClips: 1 };
-      if (id === "chapters") return { ...s, format: "16:9", clipLength: "xl", maxClips: 6, faceTracking: false };
-      return { ...s, clipLength: "auto", maxClips: 10, format: s.format === "16:9" ? "9:16" : s.format };
+      if (id === "chapters") return { ...s, format: "16:9", clipLength: "xl", maxClips: 6 };
+      return { ...s, clipLength: "auto", maxClips: 10 };
     });
   }
 
   const set = <K extends keyof ProjectSettings>(k: K, v: ProjectSettings[K]) => setSettings((s) => ({ ...s, [k]: v }));
 
+  const remaining = usage?.remainingSeconds ?? null;
+  const overLimit = remaining !== null && duration !== null && duration > remaining + 30;
+
   async function start() {
     if (!file) return;
+    if (overLimit) return setError("Esse vídeo passa das horas que restam no seu plano este mês. Faça upgrade em Planos ou envie um trecho menor.");
     setError(null);
+    void askPermission();
     const init = Object.fromEntries(STAGES.map((s) => [s.key, { stage: s.key, progress: 0 }])) as Record<StageKey, Progress>;
     setProgress(init);
     try {
-      const project = await processVideo(file, settings, (p) =>
-        setProgress((prev) => {
-          if (!prev) return prev;
-          const next = { ...prev, [p.stage]: p };
-          // everything before the current stage is complete
-          const idx = STAGES.findIndex((s) => s.key === p.stage);
-          STAGES.forEach((s, i) => {
-            if (i < idx) next[s.key] = { ...next[s.key], progress: 1 };
-          });
-          return next;
-        }),
+      const project = await processVideo(
+        file,
+        settings,
+        (p) =>
+          setProgress((prev) => {
+            if (!prev) return prev;
+            const next = { ...prev, [p.stage]: p };
+            // everything before the current stage is complete
+            const idx = STAGES.findIndex((s) => s.key === p.stage);
+            STAGES.forEach((s, i) => {
+              if (i < idx) next[s.key] = { ...next[s.key], progress: 1 };
+            });
+            return next;
+          }),
+        { cloudUrl: cloudUrl ?? undefined },
       );
+      void refreshUsage();
+      notify("ready", "Seus cortes estão prontos", `${project.clips.length} cortes de “${project.name}”`, `/projetos/${project.id}`);
       setTimeout(() => router.push(`/projetos/${project.id}`), 700);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Algo deu errado ao processar o vídeo.");
@@ -161,7 +212,7 @@ export function CreateView({ transcription, provider, ai = false }: { transcript
                 </span>
               </h1>
               <p className="mx-auto mt-4 max-w-xl text-ink-3">
-                Arraste o vídeo bruto. O Clipo transcreve, encontra os ganchos, corta no ponto certo, legenda e enquadra — tudo no seu navegador.
+                Envie o vídeo bruto. O Clipo transcreve, a IA avalia cada trecho, corta no ponto certo, legenda, enquadra e edita no ritmo que você escolher.
               </p>
             </div>
 
@@ -169,13 +220,13 @@ export function CreateView({ transcription, provider, ai = false }: { transcript
               <div className="mx-auto mt-6 flex max-w-3xl gap-3 rounded-2xl border border-warning/30 bg-[color-mix(in_oklab,var(--warning)_10%,transparent)] p-4 text-sm">
                 <Warning weight="fill" className="mt-0.5 size-5 shrink-0 text-warning" />
                 <p className="text-ink-2">
-                  <strong className="text-ink">Transcrição no próprio aparelho.</strong> Sem chave de API, o Clipo usa o Whisper direto no navegador — grátis e privado, porém mais lento (o modelo de ~80 MB baixa só na primeira vez). Com a chave da Groq fica bem mais rápido.
+                  <strong className="text-ink">Transcrição no próprio aparelho.</strong> Sem a chave da Groq, o Clipo usa o Whisper direto no navegador — mais lento (o modelo de ~80 MB baixa só na primeira vez).
                 </p>
               </div>
             )}
 
-            {/* recipes */}
-            <div className="no-scrollbar mx-auto mt-8 flex max-w-3xl gap-2 overflow-x-auto pb-1 sm:justify-center">
+            {/* recipes: wrap instead of scrolling, so nothing is cut at the edges */}
+            <div className="mx-auto mt-8 flex max-w-3xl flex-wrap justify-center gap-2">
               {RECIPES.map((r) => {
                 const Icon = r.icon;
                 const on = recipe === r.id;
@@ -184,8 +235,10 @@ export function CreateView({ transcription, provider, ai = false }: { transcript
                     key={r.id}
                     type="button"
                     onClick={() => applyRecipe(r.id)}
+                    title={r.hint}
+                    aria-pressed={on}
                     className={cn(
-                      "flex shrink-0 items-center gap-2 rounded-full border px-4 py-2 text-sm font-medium transition-all",
+                      "flex items-center gap-2 rounded-full border px-3.5 py-2 text-sm font-medium transition-all sm:px-4",
                       on ? "border-transparent bg-ink text-bg" : "border-line-2 text-ink-2 hover:border-line-3 hover:text-ink",
                     )}
                   >
@@ -195,10 +248,11 @@ export function CreateView({ transcription, provider, ai = false }: { transcript
                 );
               })}
             </div>
+            <p className="mt-2 text-center text-xs text-ink-4">{RECIPES.find((r) => r.id === recipe)?.hint}</p>
 
-            <div className={cn("mt-6 grid gap-5", file && "lg:grid-cols-[1fr_400px]")}>
+            <div className={cn("mt-6 grid gap-5", file && "lg:grid-cols-[1fr_420px]")}>
               {/* drop zone / preview */}
-              <div>
+              <div className="min-w-0">
                 {!file ? (
                   <div
                     onDragOver={(e) => {
@@ -212,7 +266,7 @@ export function CreateView({ transcription, provider, ai = false }: { transcript
                       pick(e.dataTransfer.files?.[0]);
                     }}
                     className={cn(
-                      "relative mx-auto max-w-3xl overflow-hidden rounded-[28px] border-2 border-dashed p-8 text-center transition-all sm:p-14",
+                      "relative mx-auto max-w-3xl overflow-hidden rounded-[28px] border-2 border-dashed p-6 text-center transition-all sm:p-12",
                       dragging ? "scale-[1.01] border-accent bg-accent-soft" : "border-line-3 bg-surface",
                     )}
                   >
@@ -222,24 +276,15 @@ export function CreateView({ transcription, provider, ai = false }: { transcript
                         <UploadSimple weight="bold" className="size-7" />
                       </div>
                       <p className="mt-5 text-xl font-semibold tracking-[-0.02em]">Arraste seu vídeo bruto aqui</p>
-                      <p className="mt-1 text-sm text-ink-3">MP4, MOV ou WebM · de 15 segundos a 2 horas · fica salvo só no seu aparelho</p>
-                      <div className="mt-6 flex flex-col items-center justify-center gap-2 sm:flex-row">
-                        <button type="button" onClick={() => inputRef.current?.click()} className="btn btn-primary btn-lg">
-                          <FileVideo weight="fill" className="size-5" /> Escolher vídeo
-                        </button>
-                        <div className="relative w-full max-w-xs sm:w-auto">
-                          <LinkIcon className="pointer-events-none absolute left-3.5 top-1/2 size-4 -translate-y-1/2 text-ink-4" />
-                          <input disabled placeholder="Colar link do YouTube ou Drive" className="input h-[3.25rem] rounded-full pl-10 pr-20 text-sm" />
-                          <span className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full bg-surface-3 px-2 py-1 text-[10px] font-bold uppercase text-ink-3">em breve</span>
-                        </div>
+                      <p className="mt-1 text-sm text-ink-3">MP4, MOV ou WebM · de 15 segundos a 2 horas</p>
+                      <button type="button" onClick={() => inputRef.current?.click()} className="btn btn-primary btn-lg mt-6">
+                        <FileVideo weight="fill" className="size-5" /> Escolher vídeo
+                      </button>
+                      <input ref={inputRef} type="file" accept="video/*,.mov,.mkv" className="hidden" onChange={(e) => pick(e.target.files?.[0])} />
+                      <div className="mx-auto mt-5 flex max-w-md items-center gap-3 text-xs text-ink-4">
+                        <span className="h-px flex-1 bg-line" /> ou cole um link <span className="h-px flex-1 bg-line" />
                       </div>
-                      <input
-                        ref={inputRef}
-                        type="file"
-                        accept="video/*,.mov,.mkv"
-                        className="hidden"
-                        onChange={(e) => pick(e.target.files?.[0])}
-                      />
+                      <LinkImport onFile={pick} onError={setError} />
                     </div>
                   </div>
                 ) : (
@@ -263,6 +308,7 @@ export function CreateView({ transcription, provider, ai = false }: { transcript
                         <p className="text-xs text-ink-3">
                           {fmt.bytes(file.size)}
                           {duration ? ` · ${fmt.time(duration)} min` : ""}
+                          {cloudUrl ? " · já está na sua nuvem" : ""}
                         </p>
                       </div>
                       <button
@@ -272,6 +318,7 @@ export function CreateView({ transcription, provider, ai = false }: { transcript
                         onClick={() => {
                           setFile(null);
                           setUrl(null);
+                          setCloudUrl(null);
                         }}
                       >
                         <X className="size-4" />
@@ -286,12 +333,14 @@ export function CreateView({ transcription, provider, ai = false }: { transcript
                   </p>
                 )}
 
+                {file && <ReferenceCard settings={settings} setSettings={setSettings} ai={ai} />}
+
                 {!file && (
                   <ol className="mx-auto mt-10 grid max-w-3xl gap-3 sm:grid-cols-3">
                     {[
-                      { n: "1", t: "Envie o vídeo bruto", d: "sem edição, do celular ou da câmera" },
-                      { n: "2", t: "O Clipo acha os ganchos", d: "e corta onde a ideia começa e termina" },
-                      { n: "3", t: "Revise e publique", d: "legenda, enquadramento e agenda" },
+                      { n: "1", t: "Envie o vídeo bruto", d: "do celular, da câmera ou por link" },
+                      { n: "2", t: "A IA avalia cada trecho", d: "nota por gancho, clareza, conteúdo e ritmo" },
+                      { n: "3", t: "Revise e publique", d: "edição, legenda, agenda e publicação" },
                     ].map((s) => (
                       <li key={s.n} className="flex gap-3 rounded-2xl border border-line p-4">
                         <span className="font-display text-2xl font-bold text-accent">{s.n}</span>
@@ -307,7 +356,27 @@ export function CreateView({ transcription, provider, ai = false }: { transcript
 
               {/* options */}
               {file && (
-                <motion.aside initial={{ opacity: 0, x: 16 }} animate={{ opacity: 1, x: 0 }} className="card flex flex-col gap-6 p-5">
+                <motion.aside initial={{ opacity: 0, x: 16 }} animate={{ opacity: 1, x: 0 }} className="card flex min-w-0 flex-col gap-6 p-5">
+                  <Field label="Formato">
+                    <div className="grid grid-cols-4 gap-1.5">
+                      {FORMATS.map((f) => (
+                        <button
+                          key={f.id}
+                          type="button"
+                          onClick={() => set("format", f.id)}
+                          aria-pressed={settings.format === f.id}
+                          className={cn(
+                            "flex flex-col items-center gap-1.5 rounded-xl border py-2.5 text-[11px] font-medium transition-colors",
+                            settings.format === f.id ? "border-accent bg-accent-soft text-ink" : "border-line text-ink-3 hover:border-line-3",
+                          )}
+                        >
+                          <span className="rounded-[3px] border-2 border-current" style={{ width: f.w * 1.6, height: f.h * 1.6 }} />
+                          {f.label}
+                        </button>
+                      ))}
+                    </div>
+                  </Field>
+
                   <Field label="Duração dos cortes">
                     <div className="grid grid-cols-2 gap-1.5">
                       {(Object.keys(LENGTH_PRESETS) as ClipLength[]).map((k) => (
@@ -328,49 +397,55 @@ export function CreateView({ transcription, provider, ai = false }: { transcript
                     </div>
                   </Field>
 
-                  <Field label="Formato">
-                    <div className="grid grid-cols-4 gap-1.5">
-                      {FORMATS.map((f) => (
+                  <Field label="Estilo de edição">
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {EDIT_PRESETS.map((p) => (
                         <button
-                          key={f.id}
+                          key={p.id}
                           type="button"
-                          onClick={() => set("format", f.id)}
-                          className={cn(
-                            "flex flex-col items-center gap-1.5 rounded-xl border py-2.5 text-[11px] font-medium transition-colors",
-                            settings.format === f.id ? "border-accent bg-accent-soft text-ink" : "border-line text-ink-3 hover:border-line-3",
-                          )}
+                          onClick={() => setSettings((s) => ({ ...s, editPreset: p.id, captionStyle: p.captionStyle, styleOverrides: undefined, styleNote: undefined }))}
+                          className={cn("rounded-xl border px-3 py-2 text-left transition-colors", settings.editPreset === p.id && !settings.styleOverrides ? "border-accent bg-accent-soft" : "border-line hover:border-line-3")}
                         >
-                          <span className="rounded-[3px] border-2 border-current" style={{ width: f.w * 1.6, height: f.h * 1.6 }} />
-                          {f.label}
+                          <span className="block text-[13px] font-semibold">{p.name}</span>
+                          <span className="line-clamp-2 block text-[11px] leading-snug text-ink-4">{p.description}</span>
                         </button>
                       ))}
                     </div>
+                    {settings.styleOverrides && <p className="mt-2 text-xs text-mint">Usando o estilo aprendido do vídeo de referência.</p>}
                   </Field>
 
-                  <Field label="Estilo da legenda">
+                  <Field label={`Legenda · ${styleById(settings.captionStyle).name}`}>
                     <CaptionStylePicker value={settings.captionStyle} onChange={(v) => set("captionStyle", v)} compact />
                   </Field>
 
-                  <Field label="Limpeza e enquadramento">
+                  <Field label="Inteligência e limpeza">
                     <div className="space-y-1">
+                      {ai && <Toggle on={!!settings.useAI} onChange={(v) => set("useAI", v)} icon={<Sparkle className="size-4" />} label="IA avalia cada corte" hint={`${aiProvider ?? "IA"} lê a fala, dá nota e escreve o gancho`} />}
                       <Toggle on={settings.faceTracking} onChange={(v) => set("faceTracking", v)} icon={<UserFocus className="size-4" />} label="Rastrear rosto" hint="mantém você no centro do vertical" />
                       <Toggle on={settings.removeSilence} onChange={(v) => set("removeSilence", v)} icon={<Scissors className="size-4" />} label="Cortar silêncios" hint="cortes dinâmicos (jump cut)" />
                       <Toggle on={settings.removeFillers} onChange={(v) => set("removeFillers", v)} icon={<Broom className="size-4" />} label="Remover vícios" hint={`"né", "ééé", "hum"`} />
                       <Toggle on={settings.removeRetakes} onChange={(v) => set("removeRetakes", v)} icon={<MagicWand className="size-4" />} label="Remover takes repetidos" hint="mantém só a última tentativa" />
-                      {ai && <Toggle on={!!settings.useAI} onChange={(v) => set("useAI", v)} icon={<Sparkle className="size-4" />} label="IA refina os cortes" hint="Claude lê a transcrição e escreve os títulos" />}
                     </div>
                   </Field>
 
                   <Field label="Buscar momentos sobre (opcional)">
                     <div className="relative">
                       <MagnifyingGlass className="pointer-events-none absolute left-3.5 top-1/2 size-4 -translate-y-1/2 text-ink-4" />
+                      <input value={settings.keywords} onChange={(e) => set("keywords", e.target.value)} placeholder="ex.: investimento, rotina, erro" className="input pl-10 text-sm" />
+                    </div>
+                  </Field>
+
+                  <Field label="Dicionário (opcional)">
+                    <div className="relative">
+                      <BookOpenText className="pointer-events-none absolute left-3.5 top-1/2 size-4 -translate-y-1/2 text-ink-4" />
                       <input
-                        value={settings.keywords}
-                        onChange={(e) => set("keywords", e.target.value)}
-                        placeholder="ex.: investimento, rotina, erro"
+                        value={settings.dictionary ?? ""}
+                        onChange={(e) => set("dictionary", e.target.value)}
+                        placeholder="nomes e termos: Clipo, Nubank, CDI…"
                         className="input pl-10 text-sm"
                       />
                     </div>
+                    <p className="mt-1.5 text-[11px] text-ink-4">Ajuda a transcrição a escrever certo nomes próprios e gírias.</p>
                   </Field>
 
                   {!settings.wholeVideo && (
@@ -380,13 +455,20 @@ export function CreateView({ transcription, provider, ai = false }: { transcript
                   )}
 
                   <div className="mt-auto space-y-2 border-t border-line pt-5">
-                    <button type="button" onClick={start} className="btn btn-primary btn-lg w-full">
+                    <button type="button" onClick={start} disabled={overLimit} className="btn btn-primary btn-lg w-full">
                       <Sparkle weight="fill" className="size-5" /> Gerar cortes <ArrowRight weight="bold" className="size-4" />
                     </button>
                     <p className="text-center text-xs text-ink-4">
-                      {minutes ? `Usa ${minutes} min da sua franquia · ` : ""}
-                      {transcription ? `transcrição por ${provider}` : "transcrição no aparelho (Whisper)"}
+                      {minutes ? `Usa ${minutes} min da sua franquia` : "Calculando a duração…"}
+                      {usage && !usage.unlimited && remaining !== null ? ` · restam ${hours(remaining)} h este mês` : ""}
+                      {" · "}
+                      {transcription ? `transcrição por ${provider}` : "transcrição no aparelho"}
                     </p>
+                    {overLimit && (
+                      <Link href="/planos" className="btn btn-soft btn-sm w-full">
+                        Ver planos com mais horas
+                      </Link>
+                    )}
                   </div>
                 </motion.aside>
               )}
@@ -398,9 +480,146 @@ export function CreateView({ transcription, provider, ai = false }: { transcript
   );
 }
 
+function LinkImport({ onFile, onError }: { onFile: (f: File, cloudUrl?: string) => void; onError: (e: string | null) => void }) {
+  const [value, setValue] = useState("");
+  const [state, setState] = useState<{ phase: "idle" | "copying" | "downloading"; progress: number }>({ phase: "idle", progress: 0 });
+
+  async function go() {
+    if (!value.trim()) return;
+    onError(null);
+    setState({ phase: "copying", progress: 0 });
+    try {
+      const r = await fetch("/api/import", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ url: value.trim() }) });
+      const j = (await r.json().catch(() => null)) as { url?: string; name?: string; contentType?: string; error?: string } | null;
+      if (!r.ok || !j?.url) throw new Error(j?.error ?? "Não consegui importar esse link.");
+      setState({ phase: "downloading", progress: 0 });
+      const blob = await downloadToBlob(j.url, (p) => setState({ phase: "downloading", progress: p }));
+      onFile(new File([blob], j.name ?? "video.mp4", { type: j.contentType ?? blob.type ?? "video/mp4" }), j.url);
+      setValue("");
+    } catch (e) {
+      onError(e instanceof Error ? e.message : "Falha ao importar.");
+    } finally {
+      setState({ phase: "idle", progress: 0 });
+    }
+  }
+
+  const busy = state.phase !== "idle";
+  return (
+    <div className="mx-auto mt-4 max-w-md">
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          void go();
+        }}
+        className="relative"
+      >
+        <LinkIcon className="pointer-events-none absolute left-3.5 top-1/2 size-4 -translate-y-1/2 text-ink-4" />
+        <input
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+          disabled={busy}
+          inputMode="url"
+          placeholder="Link do Google Drive, Dropbox ou do arquivo"
+          className="input h-12 rounded-full pl-10 pr-28 text-sm"
+          aria-label="Link do vídeo"
+        />
+        <button type="submit" disabled={busy || !value.trim()} className="btn btn-primary btn-sm absolute right-1.5 top-1/2 h-9 -translate-y-1/2 rounded-full px-4">
+          {busy ? "…" : "Importar"}
+        </button>
+      </form>
+      {busy && (
+        <p className="mt-2 flex items-center justify-center gap-1.5 text-xs text-ink-3">
+          <CloudArrowDown className="size-4" />
+          {state.phase === "copying" ? "Copiando o vídeo para a sua nuvem…" : `Trazendo para o editor… ${Math.round(state.progress * 100)}%`}
+        </p>
+      )}
+      <p className="mt-2 text-[11px] text-ink-4">YouTube, Instagram e TikTok não liberam o arquivo por link — baixe o original e envie.</p>
+    </div>
+  );
+}
+
+function ReferenceCard({ settings, setSettings, ai }: { settings: ProjectSettings; setSettings: React.Dispatch<React.SetStateAction<ProjectSettings>>; ai: boolean }) {
+  const ref = useRef<HTMLInputElement>(null);
+  const [state, setState] = useState<{ phase: "idle" | "reading" | "thinking"; progress: number; error?: string }>({ phase: "idle", progress: 0 });
+
+  async function learn(f: File | undefined) {
+    if (!f) return;
+    setState({ phase: "reading", progress: 0 });
+    try {
+      const stats = await analyzeReference(f, (p) => setState({ phase: "reading", progress: p }));
+      setState({ phase: "thinking", progress: 1 });
+      const r = await fetch("/api/ai/style", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(stats) });
+      const j = (await r.json().catch(() => null)) as { style?: Record<string, unknown> & { preset: string; captionStyle: string; summary: string }; error?: string } | null;
+      if (!r.ok || !j?.style) throw new Error(j?.error ?? "A IA não conseguiu ler esse vídeo.");
+      const s = j.style;
+      const overrides: Partial<ClipEdits> = {
+        zoomMode: s.zoomMode as ClipEdits["zoomMode"],
+        transition: s.transition as ClipEdits["transition"],
+        filter: s.filter as ClipEdits["filter"],
+        hookStyle: s.hookStyle as ClipEdits["hookStyle"],
+        sfx: s.sfx as ClipEdits["sfx"],
+        captionY: Number(s.captionY),
+        wordsPerPage: Number(s.wordsPerPage),
+        uppercase: Boolean(s.uppercase),
+        emojis: Boolean(s.emojis),
+        keywordHighlight: Boolean(s.keywordHighlight),
+        minSilence: Number(s.minSilence),
+      };
+      const note = `${s.summary} · ${stats.cutsPerMinute} cortes/min`;
+      setSettings((cur) => ({ ...cur, editPreset: s.preset, captionStyle: s.captionStyle, styleOverrides: overrides, styleNote: note }));
+      // remember it as the creator's style
+      try {
+        const kit = JSON.parse(localStorage.getItem(BRAND_KEY) ?? "{}");
+        localStorage.setItem(BRAND_KEY, JSON.stringify({ ...kit, editPreset: s.preset, captionStyle: s.captionStyle, styleOverrides: overrides, styleNote: note }));
+      } catch {}
+      void fetch("/api/settings", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ brand: { editPreset: s.preset, captionStyle: s.captionStyle, styleOverrides: overrides, styleNote: note } }) }).catch(() => {});
+      setState({ phase: "idle", progress: 0 });
+    } catch (e) {
+      setState({ phase: "idle", progress: 0, error: e instanceof Error ? e.message : "Falha ao analisar." });
+    }
+  }
+
+  const learned = settings.styleOverrides && settings.styleNote;
+  return (
+    <div className="mt-4 rounded-[22px] border border-line bg-surface p-4">
+      <div className="flex items-start gap-3">
+        <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-lilac/15 text-lilac">
+          <MagicWand weight="fill" className="size-5" />
+        </span>
+        <div className="min-w-0 flex-1">
+          <p className="text-sm font-semibold">{learned ? "Estilo aprendido" : "Edite como o seu vídeo de referência"}</p>
+          <p className="mt-0.5 text-[13px] text-ink-3">
+            {learned
+              ? settings.styleNote
+              : `Envie um vídeo editado do jeito que você gosta. O Clipo mede o ritmo dos cortes${ai ? " e a IA lê a legenda, a cor e o enquadramento" : ""} para repetir o estilo.`}
+          </p>
+          {learned && (
+            <p className="mt-1 text-[11px] text-ink-4">
+              Receita base: {presetById(settings.editPreset).name} · legenda {styleById(settings.captionStyle).name}
+            </p>
+          )}
+          {state.error && <p className="mt-1 text-xs text-danger">{state.error}</p>}
+        </div>
+      </div>
+      <div className="mt-3 flex flex-wrap gap-2">
+        <button type="button" disabled={state.phase !== "idle" || !ai} onClick={() => ref.current?.click()} className="btn btn-soft btn-sm">
+          {state.phase === "reading" ? `Medindo o ritmo… ${Math.round(state.progress * 100)}%` : state.phase === "thinking" ? "A IA está assistindo…" : learned ? "Usar outro vídeo" : "Enviar vídeo de referência"}
+        </button>
+        {learned && (
+          <button type="button" onClick={() => setSettings((s) => ({ ...s, styleOverrides: undefined, styleNote: undefined }))} className="btn btn-ghost btn-sm">
+            Não usar
+          </button>
+        )}
+        {!ai && <span className="self-center text-[11px] text-ink-4">precisa da IA ativa</span>}
+      </div>
+      <input ref={ref} type="file" accept="video/*" className="hidden" onChange={(e) => void learn(e.target.files?.[0])} />
+    </div>
+  );
+}
+
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
-    <div>
+    <div className="min-w-0">
       <p className="label mb-2.5">{label}</p>
       {children}
     </div>
@@ -415,7 +634,7 @@ function Toggle({ on, onChange, label, hint, icon }: { on: boolean; onChange: (v
         <span className="block text-sm font-medium">{label}</span>
         <span className="block truncate text-[11.5px] text-ink-4">{hint}</span>
       </span>
-      <span className="toggle" data-on={on} />
+      <span className="toggle shrink-0" data-on={on} />
     </button>
   );
 }
@@ -448,7 +667,7 @@ function Processing({ progress, fileName, thumbUrl }: { progress: Record<StageKe
         <h2 className="text-[1.8rem] font-bold leading-tight tracking-[-0.04em]">
           Encontrando seus <span className="accent-serif text-accent">melhores momentos</span>
         </h2>
-        <p className="mt-1 text-sm text-ink-3">Pode deixar esta aba aberta — tudo roda no seu aparelho, sem fila.</p>
+        <p className="mt-1 text-sm text-ink-3">Deixe esta aba aberta — o vídeo é processado no seu aparelho, sem fila.</p>
         <ol className="mt-6 space-y-2.5">
           {STAGES.map((s) => {
             const p = progress[s.key]?.progress ?? 0;

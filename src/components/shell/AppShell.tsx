@@ -21,9 +21,11 @@ import {
 import { Logo, LogoMark } from "@/components/brand/Logo";
 import { Avatar } from "@/components/ui/Avatar";
 import { ToastProvider } from "@/components/ui/Toast";
+import { setCloudEnabled } from "@/engine/cloud";
 import type { Role } from "@/lib/jwt";
 import { cn } from "@/lib/utils";
 import { NAV, isActive } from "./nav";
+import { hours, useUsage } from "./useUsage";
 
 export type ShellUser = { name: string; email: string; avatar?: string; role: Role };
 
@@ -53,6 +55,8 @@ export function AppShell({ user, children }: { user: ShellUser; children: React.
   const [moreOpen, setMoreOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const immersive = pathname.startsWith("/studio");
+  // members get their projects mirrored to the cloud; the demo stays on the device
+  setCloudEnabled(user.role !== "demo");
 
   useEffect(() => {
     setMoreOpen(false);
@@ -370,20 +374,24 @@ function TabLink({
 }
 
 function UsageCard() {
-  const used = 3.2;
-  const total = 10;
+  const usage = useUsage();
+  if (!usage) return <div className="skeleton h-[92px] rounded-2xl" />;
+  const used = usage.usedSeconds;
+  const limit = usage.limitSeconds;
+  const pct = limit ? Math.min(100, (used / limit) * 100) : 0;
+  const days = Math.max(0, Math.ceil((new Date(usage.periodEnd).getTime() - Date.now()) / 86_400_000));
   return (
     <Link href="/planos" className="block rounded-2xl border border-line bg-surface p-3.5 transition-colors hover:border-line-2">
       <div className="flex items-center justify-between">
-        <span className="text-xs font-semibold text-ink-2">Plano Criador</span>
-        <span className="font-mono text-[11px] text-ink-3">
-          {used.toLocaleString("pt-BR")}h / {total}h
-        </span>
+        <span className="text-xs font-semibold text-ink-2">Plano {usage.planName}</span>
+        <span className="font-mono text-[11px] text-ink-3">{limit ? `${hours(used)}h / ${hours(limit)}h` : `${hours(used)}h · sem limite`}</span>
       </div>
       <div className="mt-2.5 h-1.5 overflow-hidden rounded-full bg-surface-3">
-        <div className="h-full rounded-full bg-gradient-to-r from-accent to-butter" style={{ width: `${(used / total) * 100}%` }} />
+        <div className={cn("h-full rounded-full", pct > 90 ? "bg-danger" : "bg-gradient-to-r from-accent to-butter")} style={{ width: `${limit ? Math.max(2, pct) : 100}%`, opacity: limit ? 1 : 0.35 }} />
       </div>
-      <p className="mt-2 text-[11px] text-ink-4">Renova em 12 dias · minutos de vídeo processado</p>
+      <p className="mt-2 text-[11px] text-ink-4">
+        Renova em {days} {days === 1 ? "dia" : "dias"} · horas de vídeo transcrito
+      </p>
     </Link>
   );
 }

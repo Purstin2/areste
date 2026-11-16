@@ -2,7 +2,6 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { Logo } from "@/components/brand/Logo";
 import { PlansGrid } from "@/components/plans/Plans";
-import { env } from "@/lib/env";
 
 export const metadata: Metadata = { title: "Planos" };
 
@@ -27,7 +26,7 @@ export default function PublicPlansPage() {
         </p>
       </section>
       <div className="mx-auto mt-12 max-w-[1180px]">
-        <PlansGrid checkoutUrl={env.caktoCheckoutUrl} />
+        <PlansGrid />
       </div>
       <p className="mt-8 text-center text-xs text-ink-4">Pagamento seguro pela Cakto · Pix ou cartão · garantia de 7 dias</p>
     </main>

@@ -2,38 +2,54 @@
 
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { CalendarCheck, CaretLeft, CaretRight, Clock, Hash, Info, PaperPlaneTilt, X } from "@phosphor-icons/react";
+import { ArrowSquareOut, CaretLeft, CaretRight, Export, Info, Trash, X } from "@phosphor-icons/react";
+import { PublishPanel } from "@/components/editor/PublishPanel";
 import { useProjects } from "@/components/projects/useProjects";
-import { PlatformIcon } from "@/components/ui/PlatformIcon";
+import { BrandLogo, brandOf } from "@/components/ui/BrandLogo";
 import { useToast } from "@/components/ui/Toast";
 import { saveProject } from "@/engine/store";
 import type { Clip, Project } from "@/engine/types";
-import { HOOKS, PLATFORM_LIST, PLATFORMS, type Platform } from "@/lib/social";
+import { HOOKS } from "@/lib/social";
 import { cn } from "@/lib/utils";
 
-type Item = { id: string; title: string; at: Date; platforms: Platform[]; demo?: boolean; projectId?: string; clipId?: string; hue: number };
+type RemotePost = {
+  id: string;
+  title: string;
+  content: string;
+  status: string;
+  scheduledFor: string | null;
+  publishedAt: string | null;
+  platforms: { platform: string; status: string; url: string | null }[];
+  clipo: { projectId?: string; clipId?: string; thumb?: string; title: string } | null;
+};
+
+type Item = { id: string; title: string; at: Date; status: string; platforms: string[]; thumb?: string; demo?: boolean; post?: RemotePost };
 
 const WEEK = ["dom", "seg", "ter", "qua", "qui", "sex", "sáb"];
+const STATUS: Record<string, { label: string; cls: string }> = {
+  scheduled: { label: "agendado", cls: "bg-lilac/20 text-lilac" },
+  published: { label: "publicado", cls: "bg-mint-soft text-mint" },
+  publishing: { label: "publicando", cls: "bg-butter-soft text-butter" },
+  partial: { label: "parcial", cls: "bg-butter-soft text-butter" },
+  failed: { label: "falhou", cls: "bg-danger-soft text-danger" },
+  draft: { label: "rascunho", cls: "bg-surface-3 text-ink-3" },
+};
 
 function demoItems(): Item[] {
   const base = new Date();
   base.setHours(19, 0, 0, 0);
   const titles = ["O erro que te deixa sem dinheiro", "3 apps que mudaram minha rotina", "Ninguém te conta isso sobre o 13º", "CLT ou PJ? A resposta vai te irritar", "Quando eu quase desisti de tudo", "Você sabe quanto custa seu café?"];
+  const nets = ["tiktok", "instagram", "youtube"];
   return titles.map((t, i) => {
     const d = new Date(base.getTime() + (i * 2 - 3) * 86_400_000);
     d.setHours([12, 19, 20, 18, 21, 19][i]);
-    return { id: `d${i}`, title: t, at: d, platforms: [PLATFORM_LIST[i % 3], PLATFORM_LIST[(i + 1) % 3]], demo: true, hue: i * 57 };
+    return { id: `d${i}`, title: t, at: d, status: d < new Date() ? "published" : "scheduled", platforms: [nets[i % 3], nets[(i + 1) % 3]], demo: true };
   });
 }
 
-function captionFor(clip: Clip) {
-  const tags = ["#dicas", "#finanças", "#criadordeconteudo", "#viral", "#fy"];
-  return `${clip.title}\n\n${clip.edits.cta.enabled ? clip.edits.cta.text : "Siga para mais"} 👇\n\n${tags.join(" ")}`;
-}
-
-export function AgendaView() {
+export function AgendaView({ demo }: { demo: boolean }) {
   const { projects } = useProjects();
   const search = useSearchParams();
   const toast = useToast();
@@ -43,8 +59,23 @@ export function AgendaView() {
     return d;
   });
   const [scheduling, setScheduling] = useState<{ project: Project; clip: Clip } | null>(null);
-  const [demo, setDemo] = useState<Item[]>([]);
-  useEffect(() => setDemo(demoItems()), []);
+  const [posts, setPosts] = useState<RemotePost[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [open, setOpen] = useState<Item | null>(null);
+
+  const load = useCallback(async () => {
+    if (demo) return setPosts([]);
+    const r = await fetch("/api/social/posts", { cache: "no-store" }).catch(() => null);
+    const j = (await r?.json().catch(() => null)) as { posts?: RemotePost[]; error?: string; code?: string } | null;
+    if (!r?.ok) {
+      setError(j?.code === "not_configured" ? null : (j?.error ?? "Não consegui carregar os posts."));
+      return setPosts([]);
+    }
+    setPosts(j?.posts ?? []);
+  }, [demo]);
+  useEffect(() => {
+    void load();
+  }, [load]);
 
   // deep link from a clip card
   useEffect(() => {
@@ -62,13 +93,19 @@ export function AgendaView() {
   );
 
   const items: Item[] = useMemo(() => {
-    const real = (projects ?? []).flatMap((p) =>
-      p.clips
-        .filter((c) => c.status === "scheduled" && c.scheduledAt)
-        .map((c) => ({ id: `${p.id}:${c.id}`, title: c.title, at: new Date(c.scheduledAt!), platforms: (c.platforms ?? []) as Platform[], projectId: p.id, clipId: c.id, hue: c.score * 7 })),
-    );
-    return [...real, ...demo];
-  }, [projects, demo]);
+    if (demo) return demoItems();
+    return (posts ?? [])
+      .filter((p) => p.scheduledFor || p.publishedAt)
+      .map((p) => ({
+        id: p.id,
+        title: p.clipo?.title || p.title || p.content.split("\n")[0] || "Post",
+        at: new Date(p.publishedAt ?? p.scheduledFor!),
+        status: p.status,
+        platforms: p.platforms.map((x) => x.platform),
+        thumb: p.clipo?.thumb,
+        post: p,
+      }));
+  }, [posts, demo]);
 
   const days = useMemo(() => {
     const first = new Date(cursor);
@@ -82,6 +119,27 @@ export function AgendaView() {
   }, [cursor]);
 
   const today = new Date().toDateString();
+  const upcoming = items.filter((i) => i.at > new Date()).length;
+
+  async function cancel(item: Item) {
+    if (!item.post || !confirm("Cancelar este agendamento? O post não será publicado.")) return;
+    const r = await fetch(`/api/social/posts?id=${encodeURIComponent(item.post.id)}`, { method: "DELETE" }).catch(() => null);
+    if (!r?.ok) return toast({ title: "Não foi possível cancelar", tone: "error" });
+    const ref = item.post.clipo;
+    const project = projects?.find((p) => p.id === ref?.projectId);
+    if (project && ref?.clipId) {
+      const p = structuredClone(project);
+      const c = p.clips.find((x) => x.id === ref.clipId);
+      if (c) {
+        c.status = c.exportUrl ? "exported" : "approved";
+        c.scheduledAt = undefined;
+      }
+      await saveProject(p);
+    }
+    setOpen(null);
+    toast({ title: "Agendamento cancelado", tone: "info" });
+    void load();
+  }
 
   return (
     <div className="mx-auto max-w-[1360px] px-4 py-6 sm:px-6 lg:px-10 lg:py-9">
@@ -89,7 +147,7 @@ export function AgendaView() {
         <div>
           <p className="eyebrow mb-2">Publicação</p>
           <h1 className="text-[2rem] font-bold leading-none tracking-[-0.045em] sm:text-[2.6rem]">Agenda</h1>
-          <p className="mt-2 text-ink-3">Constância vence algoritmo. Distribua os cortes aprovados pela semana.</p>
+          <p className="mt-2 text-ink-3">{demo ? "Exemplo de agenda (conta de demonstração)." : `${upcoming} ${upcoming === 1 ? "post agendado" : "posts agendados"} · publicados automaticamente na hora marcada.`}</p>
         </div>
         <div className="flex items-center gap-2">
           <button type="button" className="btn btn-soft btn-icon" aria-label="Mês anterior" onClick={() => setCursor((c) => new Date(c.getFullYear(), c.getMonth() - 1, 1))}>
@@ -101,8 +159,9 @@ export function AgendaView() {
           </button>
         </div>
       </header>
+      {error && <p className="mt-4 rounded-2xl border border-line bg-surface-2 p-3 text-sm text-ink-2">{error}</p>}
 
-      <div className="mt-6 grid gap-4 xl:grid-cols-[1fr_340px]">
+      <div className="mt-6 grid gap-4 xl:grid-cols-[1fr_360px]">
         <div className="card overflow-hidden">
           <div className="grid grid-cols-7 border-b border-line">
             {WEEK.map((d) => (
@@ -117,16 +176,20 @@ export function AgendaView() {
               const dayItems = items.filter((it) => it.at.toDateString() === d.toDateString()).sort((a, b) => +a.at - +b.at);
               return (
                 <div key={i} className={cn("min-h-[92px] border-b border-r border-line p-1.5 sm:min-h-[118px] sm:p-2", !inMonth && "bg-bg-2/60", i % 7 === 6 && "border-r-0")}>
-                  <span className={cn("inline-grid size-6 place-items-center rounded-full text-xs", d.toDateString() === today ? "bg-accent font-bold text-accent-ink" : inMonth ? "text-ink-2" : "text-ink-4")}>
-                    {d.getDate()}
-                  </span>
+                  <span className={cn("inline-grid size-6 place-items-center rounded-full text-xs", d.toDateString() === today ? "bg-accent font-bold text-accent-ink" : inMonth ? "text-ink-2" : "text-ink-4")}>{d.getDate()}</span>
                   <div className="mt-1 space-y-1">
                     {dayItems.slice(0, 3).map((it) => (
-                      <div key={it.id} className="group flex items-center gap-1 overflow-hidden rounded-md bg-surface-2 px-1 py-0.5 text-[10.5px] leading-tight ring-1 ring-line" title={it.title}>
-                        <span className="h-4 w-[9px] shrink-0 rounded-[2px]" style={{ background: `linear-gradient(160deg, hsl(${it.hue} 50% 45%), hsl(${it.hue + 40} 45% 22%))` }} />
+                      <button
+                        key={it.id}
+                        type="button"
+                        onClick={() => setOpen(it)}
+                        className={cn("flex w-full items-center gap-1 overflow-hidden rounded-md bg-surface-2 px-1 py-0.5 text-left text-[10.5px] leading-tight ring-1 ring-line hover:ring-line-3", it.status === "failed" && "ring-danger/50")}
+                        title={it.title}
+                      >
+                        {it.platforms[0] && <BrandLogo brand={brandOf(it.platforms[0])} size={14} />}
                         <span className="hidden font-mono text-ink-4 sm:inline">{it.at.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}</span>
                         <span className="truncate text-ink-2">{it.title}</span>
-                      </div>
+                      </button>
                     ))}
                     {dayItems.length > 3 && <p className="text-[10px] text-ink-4">+{dayItems.length - 3}</p>}
                   </div>
@@ -153,11 +216,19 @@ export function AgendaView() {
                   <span className="grid h-12 w-[27px] shrink-0 place-items-center rounded-md bg-surface-3 font-mono text-[10px] font-bold text-accent">{clip.score}</span>
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-sm font-semibold">{clip.title}</p>
-                    <p className="text-xs text-ink-4">{HOOKS[clip.hook].label}</p>
+                    <p className="text-xs text-ink-4">
+                      {HOOKS[clip.hook].label} · {clip.edits.format}
+                    </p>
                   </div>
-                  <button type="button" onClick={() => setScheduling({ project, clip })} className="btn btn-primary btn-sm shrink-0">
-                    Agendar
-                  </button>
+                  {clip.exportUrl ? (
+                    <button type="button" onClick={() => setScheduling({ project, clip })} className="btn btn-primary btn-sm shrink-0">
+                      Agendar
+                    </button>
+                  ) : (
+                    <Link href={`/studio/${project.id}/${clip.id}?exportar=1`} className="btn btn-soft btn-sm shrink-0" title="Exporte o corte para poder publicar">
+                      <Export className="size-4" /> Exportar
+                    </Link>
+                  )}
                 </li>
               ))}
             </ul>
@@ -165,7 +236,7 @@ export function AgendaView() {
           <div className="mt-auto pt-5">
             <div className="flex gap-2 rounded-2xl bg-surface-2 p-3 text-xs text-ink-3">
               <Info className="mt-0.5 size-4 shrink-0" />
-              A publicação automática usa as APIs oficiais de cada rede. Enquanto a conexão oficial estiver em aprovação, o Clipo te lembra na hora certa com o arquivo e a legenda prontos.
+              Para agendar, o corte precisa estar exportado (ele fica salvo na sua nuvem). A publicação usa o login oficial de cada rede, feito em Conexões.
             </div>
           </div>
         </aside>
@@ -173,112 +244,81 @@ export function AgendaView() {
 
       <AnimatePresence>
         {scheduling && (
-          <ScheduleDialog
-            project={scheduling.project}
-            clip={scheduling.clip}
-            onClose={() => setScheduling(null)}
-            onSave={async (at, platforms) => {
-              const p = structuredClone(scheduling.project);
-              const c = p.clips.find((x) => x.id === scheduling.clip.id);
-              if (c) {
-                c.status = "scheduled";
-                c.scheduledAt = at.toISOString();
-                c.platforms = platforms;
-              }
-              await saveProject(p);
-              setScheduling(null);
-              setCursor(new Date(at.getFullYear(), at.getMonth(), 1));
-              toast({ title: "Corte agendado", body: `${at.toLocaleDateString("pt-BR", { weekday: "long", day: "2-digit", month: "short" })} às ${at.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}` });
-            }}
-          />
+          <Sheet title="Agendar publicação" subtitle={scheduling.clip.title} onClose={() => setScheduling(null)}>
+            <PublishPanel
+              project={scheduling.project}
+              clip={scheduling.clip}
+              videoUrl={scheduling.clip.exportUrl ?? null}
+              defaultSchedule
+              onPublished={async (when) => {
+                const p = structuredClone(scheduling.project);
+                const c = p.clips.find((x) => x.id === scheduling.clip.id);
+                if (c) {
+                  c.status = when ? "scheduled" : "published";
+                  c.scheduledAt = when ?? new Date().toISOString();
+                }
+                await saveProject(p);
+                if (when) setCursor(new Date(new Date(when).getFullYear(), new Date(when).getMonth(), 1));
+                void load();
+              }}
+            />
+          </Sheet>
+        )}
+        {open && (
+          <Sheet title={open.demo ? "Exemplo" : STATUS[open.status]?.label ?? open.status} subtitle={open.title} onClose={() => setOpen(null)}>
+            <p className="mt-3 text-sm text-ink-3">
+              {open.at.toLocaleDateString("pt-BR", { weekday: "long", day: "2-digit", month: "long" })} às {open.at.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}
+            </p>
+            <ul className="mt-3 space-y-2">
+              {(open.post?.platforms ?? open.platforms.map((p) => ({ platform: p, status: open.status, url: null }))).map((x, i) => (
+                <li key={i} className="flex items-center gap-3 rounded-xl border border-line p-2.5">
+                  <BrandLogo brand={brandOf(x.platform)} size={28} />
+                  <span className="flex-1 text-sm capitalize">{x.platform === "twitter" ? "X" : x.platform}</span>
+                  <span className={cn("rounded-full px-2 py-0.5 text-[10px] font-bold uppercase", (STATUS[x.status] ?? STATUS.draft).cls)}>{(STATUS[x.status] ?? { label: x.status }).label}</span>
+                  {x.url && (
+                    <a href={x.url} target="_blank" rel="noreferrer" className="btn btn-soft btn-icon btn-sm" aria-label="Abrir post">
+                      <ArrowSquareOut className="size-4" />
+                    </a>
+                  )}
+                </li>
+              ))}
+            </ul>
+            {open.post?.content && <p className="mt-3 whitespace-pre-line rounded-xl bg-surface-2 p-3 text-sm text-ink-2">{open.post.content}</p>}
+            {!open.demo && open.status === "scheduled" && (
+              <button type="button" onClick={() => cancel(open)} className="btn btn-ghost btn-sm mt-4 text-danger">
+                <Trash className="size-4" /> Cancelar agendamento
+              </button>
+            )}
+          </Sheet>
         )}
       </AnimatePresence>
     </div>
   );
 }
 
-function ScheduleDialog({ clip, onClose, onSave }: { project: Project; clip: Clip; onClose: () => void; onSave: (at: Date, platforms: Platform[]) => void }) {
-  const suggestion = useMemo(() => {
-    const d = new Date();
-    d.setDate(d.getDate() + (d.getHours() >= 19 ? 1 : 0));
-    d.setHours(19, 0, 0, 0);
-    return d;
-  }, []);
-  const [date, setDate] = useState(suggestion.toISOString().slice(0, 10));
-  const [time, setTime] = useState("19:00");
-  const [platforms, setPlatforms] = useState<Platform[]>(["tiktok", "instagram", "youtube"]);
-  const [caption, setCaption] = useState(captionFor(clip));
-
+function Sheet({ title, subtitle, onClose, children }: { title: string; subtitle: string; onClose: () => void; children: React.ReactNode }) {
   return (
-    <motion.div className="fixed inset-0 z-[80] grid place-items-end bg-black/60 backdrop-blur-sm sm:place-items-center" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
+    <motion.div className="fixed inset-0 z-[80] grid place-items-end bg-black/60 backdrop-blur-sm sm:place-items-center" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={onClose}>
       <motion.div
         initial={{ y: 40, opacity: 0 }}
         animate={{ y: 0, opacity: 1 }}
         exit={{ y: 30, opacity: 0 }}
         transition={{ type: "spring", stiffness: 380, damping: 34 }}
-        className="w-full max-w-lg rounded-t-[28px] border border-line-2 bg-surface p-6 pb-[calc(1.5rem+env(safe-area-inset-bottom))] sm:rounded-[28px]"
+        className="max-h-[92dvh] w-full max-w-lg overflow-y-auto rounded-t-[28px] border border-line-2 bg-surface p-6 pb-[calc(1.5rem+env(safe-area-inset-bottom))] sm:rounded-[28px]"
         role="dialog"
         aria-modal="true"
+        onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-3">
-          <div>
-            <p className="eyebrow mb-1">Agendar publicação</p>
-            <h2 className="text-lg font-bold leading-snug">{clip.title}</h2>
+          <div className="min-w-0">
+            <p className="eyebrow mb-1 capitalize">{title}</p>
+            <h2 className="text-lg font-bold leading-snug">{subtitle}</h2>
           </div>
-          <button type="button" className="btn btn-soft btn-icon btn-sm" onClick={onClose} aria-label="Fechar">
+          <button type="button" className="btn btn-soft btn-icon btn-sm shrink-0" onClick={onClose} aria-label="Fechar">
             <X className="size-4" />
           </button>
         </div>
-
-        <p className="label mb-2 mt-5">Onde publicar</p>
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-          {PLATFORM_LIST.map((p) => {
-            const on = platforms.includes(p);
-            return (
-              <button
-                key={p}
-                type="button"
-                onClick={() => setPlatforms((s) => (on ? s.filter((x) => x !== p) : [...s, p]))}
-                className={cn("flex items-center gap-2 rounded-xl border p-2.5 text-sm font-medium", on ? "border-accent bg-accent-soft" : "border-line text-ink-3")}
-              >
-                <PlatformIcon platform={p} className="size-6" /> {PLATFORMS[p].label}
-              </button>
-            );
-          })}
-        </div>
-
-        <div className="mt-4 grid grid-cols-2 gap-2">
-          <label>
-            <span className="label mb-2 block">Dia</span>
-            <input type="date" value={date} onChange={(e) => setDate(e.target.value)} className="input text-sm" />
-          </label>
-          <label>
-            <span className="label mb-2 block">Horário</span>
-            <input type="time" value={time} onChange={(e) => setTime(e.target.value)} className="input text-sm" />
-          </label>
-        </div>
-        <p className="mt-2 flex items-center gap-1.5 text-xs text-ink-3">
-          <Clock className="size-3.5 text-butter" /> Sugestão do laboratório: seus posts às 19h rendem acima da média.
-        </p>
-
-        <label className="mt-4 block">
-          <span className="label mb-2 flex items-center gap-1.5">
-            <Hash className="size-3.5" /> Legenda do post
-          </span>
-          <textarea value={caption} onChange={(e) => setCaption(e.target.value)} rows={5} className="input h-auto resize-none py-2.5 text-sm" />
-        </label>
-
-        <div className="mt-5 grid grid-cols-2 gap-2">
-          <button type="button" className="btn btn-ghost" onClick={onClose}>
-            Cancelar
-          </button>
-          <button type="button" className="btn btn-primary" disabled={!platforms.length} onClick={() => onSave(new Date(`${date}T${time}:00`), platforms)}>
-            <CalendarCheck weight="bold" className="size-4" /> Agendar
-          </button>
-        </div>
-        <p className="mt-3 flex items-center justify-center gap-1.5 text-center text-[11px] text-ink-4">
-          <PaperPlaneTilt className="size-3.5" /> Publicação automática via conexões oficiais
-        </p>
+        {children}
       </motion.div>
     </motion.div>
   );

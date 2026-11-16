@@ -17,6 +17,7 @@ import { buildScene, drawFrame, ensureFonts, outputSize } from "./compose";
 import { cropPath } from "./face";
 import { openInput } from "./media";
 import { renderMusic } from "./music";
+import { mixSfx } from "./sfx";
 import type { Clip, Project } from "./types";
 
 export type ExportQuality = "720" | "1080";
@@ -160,6 +161,13 @@ export async function exportClip(opts: {
           L[i] += (m0[i] ?? 0) * env;
           R[i] += (m1[i] ?? 0) * env;
         }
+      }
+
+      if (clip.edits.sfx !== "off") await mixSfx(L, R, rate, clip.edits.sfx, scene.sfx);
+      // soft limiter so effects + music never clip
+      for (let i = 0; i < total; i++) {
+        if (L[i] > 1 || L[i] < -1) L[i] = Math.tanh(L[i]);
+        if (R[i] > 1 || R[i] < -1) R[i] = Math.tanh(R[i]);
       }
 
       const ab = new AudioBuffer({ length: total, numberOfChannels: 2, sampleRate: rate });

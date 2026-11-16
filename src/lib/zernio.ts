@@ -1,0 +1,271 @@
+import "server-only";
+import { db } from "./db";
+import { env } from "./env";
+import { userFolder } from "./folders";
+
+// Zernio (formerly Late): one API key, every network's official OAuth.
+// Each Clipo member gets their own Zernio profile, so accounts never mix.
+
+const BASE = "https://zernio.com/api/v1";
+
+export const SOCIAL_PLATFORMS = ["tiktok", "instagram", "youtube", "facebook", "linkedin", "twitter", "threads", "pinterest"] as const;
+export type SocialPlatform = (typeof SOCIAL_PLATFORMS)[number];
+export const isSocialPlatform = (p: string): p is SocialPlatform => (SOCIAL_PLATFORMS as readonly string[]).includes(p);
+
+export class ZernioError extends Error {
+  constructor(
+    message: string,
+    public status: number,
+  ) {
+    super(message);
+  }
+}
+
+async function z<T>(path: string, init: { method?: string; json?: unknown } = {}): Promise<T> {
+  if (!env.zernioKey) throw new ZernioError("Publicação automática não configurada", 503);
+  const r = await fetch(BASE + path, {
+    method: init.method ?? (init.json !== undefined ? "POST" : "GET"),
+    headers: { authorization: `Bearer ${env.zernioKey}`, "content-type": "application/json" },
+    body: init.json !== undefined ? JSON.stringify(init.json) : undefined,
+    cache: "no-store",
+  });
+  const text = await r.text();
+  let data: unknown = null;
+  try {
+    data = JSON.parse(text);
+  } catch {}
+  if (!r.ok) {
+    const msg = (data as { error?: string; message?: string } | null)?.error ?? (data as { message?: string } | null)?.message ?? `Zernio respondeu ${r.status}`;
+    throw new ZernioError(msg, r.status);
+  }
+  return data as T;
+}
+
+type Profile = { _id: string; externalId?: string | null; name: string };
+
+/** The member's private Zernio profile (created on first use). */
+export async function profileFor(uid: string): Promise<string> {
+  const cached = await db.get<{ profileId: string }>("social", uid);
+  if (cached?.profileId) return cached.profileId;
+  const ext = `clipo_${userFolder(uid)}`;
+  const found = await z<{ profiles: Profile[] }>(`/profiles?externalId=${encodeURIComponent(ext)}`);
+  let id = found.profiles?.find((p) => p.externalId === ext)?._id;
+  if (!id) {
+    const created = await z<{ profile: Profile }>("/profiles", { json: { name: `Clipo ${ext.slice(6, 14)}`, externalId: ext } });
+    id = created.profile._id;
+  }
+  await db.put("social", uid, { profileId: id });
+  return id;
+}
+
+export type SocialAccount = {
+  id: string;
+  platform: string;
+  username: string;
+  name: string;
+  avatar: string | null;
+  followers: number | null;
+  healthy: boolean;
+};
+
+type RawAccount = Record<string, unknown> & { _id: string; platform: string };
+
+function pick<T>(o: Record<string, unknown>, ...keys: string[]): T | undefined {
+  for (const k of keys) {
+    const v = k.split(".").reduce<unknown>((acc, part) => (acc && typeof acc === "object" ? (acc as Record<string, unknown>)[part] : undefined), o);
+    if (v !== undefined && v !== null && v !== "") return v as T;
+  }
+  return undefined;
+}
+
+function toAccount(a: RawAccount): SocialAccount {
+  return {
+    id: a._id,
+    platform: a.platform,
+    username: String(pick(a, "username", "handle", "displayName", "name") ?? ""),
+    name: String(pick(a, "displayName", "name", "username") ?? ""),
+    avatar: (pick<string>(a, "profilePicture", "avatar", "avatarUrl", "picture") as string | undefined) ?? null,
+    followers: Number(pick(a, "followersCount", "followers", "metadata.followersCount", "stats.followers") ?? NaN) || null,
+    healthy: pick<boolean>(a, "isActive") !== false && pick<string>(a, "status") !== "error",
+  };
+}
+
+export async function listAccounts(uid: string) {
+  const profileId = await profileFor(uid);
+  const res = await z<{ accounts: RawAccount[] }>(`/accounts?profileId=${profileId}`);
+  // accounts connected only for ads (enabled === false) cannot publish
+  return (res.accounts ?? []).filter((a) => a.enabled !== false).map(toAccount);
+}
+
+/** Only accounts that belong to this member may be used or removed. */
+export async function ownAccount(uid: string, accountId: string) {
+  const accounts = await listAccounts(uid);
+  return accounts.find((a) => a.id === accountId) ?? null;
+}
+
+export async function connectUrl(uid: string, platform: SocialPlatform, redirect: string) {
+  const profileId = await profileFor(uid);
+  const res = await z<{ authUrl: string }>(`/connect/${platform}?profileId=${profileId}&redirect_url=${encodeURIComponent(redirect)}`);
+  return res.authUrl;
+}
+
+export async function disconnect(uid: string, accountId: string) {
+  if (!(await ownAccount(uid, accountId))) throw new ZernioError("Conta não encontrada", 404);
+  await z(`/accounts/${accountId}`, { method: "DELETE" });
+}
+
+/** What Clipo remembers about each post (links it back to the clip). */
+export type ClipoPost = {
+  id: string; // zernio post id
+  projectId?: string;
+  clipId?: string;
+  title: string;
+  caption: string;
+  hook?: string;
+  durationSec?: number;
+  captionStyle?: string;
+  preset?: string;
+  format?: string;
+  videoUrl: string;
+  thumb?: string;
+  targets: { platform: string; accountId: string }[];
+  scheduledFor: string | null;
+  createdAt: string;
+};
+
+export type PublishInput = {
+  caption: string;
+  title?: string;
+  videoUrl: string;
+  targets: { platform: string; accountId: string }[];
+  scheduledFor?: string | null; // ISO; empty = now
+};
+
+export async function publish(uid: string, input: PublishInput) {
+  const accounts = await listAccounts(uid);
+  const mine = new Set(accounts.map((a) => a.id));
+  const targets = input.targets.filter((t) => mine.has(t.accountId));
+  if (!targets.length) throw new ZernioError("Escolha pelo menos uma conta conectada", 400);
+  const title = (input.title || input.caption.split(/\r?\n/)[0] || "Clipo").slice(0, 100);
+  const body: Record<string, unknown> = {
+    content: input.caption.slice(0, 2200),
+    title,
+    mediaItems: [{ type: "video", url: input.videoUrl }],
+    platforms: targets.map((t) => {
+      const p: Record<string, unknown> = { platform: t.platform, accountId: t.accountId };
+      // YouTube decides Short vs. video from duration and aspect ratio
+      if (t.platform === "youtube") p.platformSpecificData = { title, visibility: "public", madeForKids: false };
+      return p;
+    }),
+  };
+  if (targets.some((t) => t.platform === "tiktok")) {
+    // TikTok requires these on every post; the publish screen shows the consent text
+    body.tiktokSettings = {
+      privacy_level: "PUBLIC_TO_EVERYONE",
+      allow_comment: true,
+      allow_duet: true,
+      allow_stitch: true,
+      content_preview_confirmed: true,
+      express_consent_given: true,
+    };
+  }
+  if (input.scheduledFor) {
+    body.scheduledFor = input.scheduledFor;
+    body.timezone = "America/Sao_Paulo";
+  } else body.publishNow = true;
+  const res = await z<{ post: { _id: string; status: string; scheduledFor?: string; platforms?: { platform: string; status?: string; errorMessage?: string; error?: string }[] }; warnings?: string[] }>("/posts", { json: body });
+  // 207 also counts as "ok": read the post status to catch partial failures
+  if (res.post?.status === "failed") {
+    const why = res.post.platforms?.map((p) => p.errorMessage ?? p.error).find(Boolean);
+    throw new ZernioError(why ? `A rede recusou o vídeo: ${why}` : "As redes recusaram o vídeo.", 502);
+  }
+  return res.post;
+}
+
+export type SocialPost = {
+  id: string;
+  title: string;
+  content: string;
+  status: string;
+  scheduledFor: string | null;
+  publishedAt: string | null;
+  platforms: { platform: string; status: string; url: string | null }[];
+  thumbnail: string | null;
+};
+
+function toPost(p: Record<string, unknown>): SocialPost {
+  const platforms = (Array.isArray(p.platforms) ? p.platforms : []) as Record<string, unknown>[];
+  const media = (Array.isArray(p.mediaItems) ? p.mediaItems : []) as Record<string, unknown>[];
+  return {
+    id: String(p._id),
+    title: String(p.title ?? ""),
+    content: String(p.content ?? ""),
+    status: String(p.status ?? ""),
+    scheduledFor: (p.scheduledFor as string) ?? null,
+    publishedAt: (p.publishedAt as string) ?? null,
+    platforms: platforms.map((x) => ({ platform: String(x.platform ?? ""), status: String(x.status ?? p.status ?? ""), url: (pick<string>(x, "platformPostUrl", "url", "postUrl") as string) ?? null })),
+    thumbnail: (pick<string>(media[0] ?? {}, "thumbnail", "thumbnailUrl") as string) ?? null,
+  };
+}
+
+export async function listPosts(uid: string, limit = 50) {
+  const profileId = await profileFor(uid);
+  const res = await z<{ posts: Record<string, unknown>[] }>(`/posts?profileId=${profileId}&limit=${limit}`);
+  return (res.posts ?? []).map(toPost);
+}
+
+export async function deletePost(uid: string, postId: string) {
+  const posts = await listPosts(uid, 100);
+  if (!posts.some((p) => p.id === postId)) throw new ZernioError("Post não encontrado", 404);
+  await z(`/posts/${postId}`, { method: "DELETE" });
+}
+
+export type Dashboard = {
+  totals: { impressions: number; reach: number; likes: number; comments: number; shares: number; saves: number; views: number; engagementRate: number };
+  followers: { current: number; gained: number; byAccount: { accountId?: string; platform?: string; current?: number; gained?: number }[] };
+  daily: { date: string; impressions: number; reach: number; engagement: number; views: number; followersGained: number }[];
+  topPosts: Record<string, unknown>[];
+  recentPosts: Record<string, unknown>[];
+};
+
+export async function dashboard(uid: string, days = 30) {
+  const profileId = await profileFor(uid);
+  const to = new Date();
+  const from = new Date(Date.now() - (days - 1) * 86_400_000);
+  const d = (x: Date) => x.toISOString().slice(0, 10);
+  return z<Dashboard>(`/analytics/dashboard?profileId=${profileId}&fromDate=${d(from)}&toDate=${d(to)}`);
+}
+
+export type PostMetrics = {
+  id: string;
+  title: string;
+  platform: string;
+  publishedAt: string | null;
+  views: number;
+  likes: number;
+  comments: number;
+  shares: number;
+  saves: number;
+  url: string | null;
+};
+
+export async function postAnalytics(uid: string): Promise<PostMetrics[]> {
+  const profileId = await profileFor(uid);
+  const res = await z<{ posts: Record<string, unknown>[] }>(`/analytics?profileId=${profileId}&limit=100`);
+  return (res.posts ?? []).map((p) => {
+    const a = (p.analytics ?? p.metrics ?? {}) as Record<string, unknown>;
+    const n = (k: string) => Number(a[k] ?? p[k] ?? 0) || 0;
+    return {
+      id: String(p._id ?? p.postId ?? p.id),
+      title: String(p.title ?? p.content ?? "").slice(0, 120),
+      platform: String(p.platform ?? (Array.isArray(p.platforms) ? (p.platforms[0] as Record<string, unknown>)?.platform : "") ?? ""),
+      publishedAt: (p.publishedAt as string) ?? null,
+      views: n("views") || n("impressions"),
+      likes: n("likes"),
+      comments: n("comments"),
+      shares: n("shares"),
+      saves: n("saves"),
+      url: (p.platformPostUrl as string) ?? null,
+    };
+  });
+}

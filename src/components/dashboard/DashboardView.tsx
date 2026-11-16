@@ -25,6 +25,8 @@ import { Tour } from "./Tour";
 import { LineChart } from "@/components/charts/LineChart";
 import { RelBars } from "@/components/charts/RelBars";
 import { Sparkline } from "@/components/charts/Sparkline";
+import { toRelPosts, useSocialAnalytics, type LiveData } from "@/components/social/useSocial";
+import { BrandLogo, brandOf, PLATFORM_NAMES } from "@/components/ui/BrandLogo";
 import { CountUp } from "@/components/ui/CountUp";
 import { PlatformIcon } from "@/components/ui/PlatformIcon";
 import { bestSlot, heatmap, hookLab, HOUR_BLOCKS, summarize, WEEKDAYS, withRelative } from "@/lib/analytics";
@@ -51,12 +53,12 @@ function greeting() {
   return h < 5 ? "Boa madrugada" : h < 12 ? "Bom dia" : h < 18 ? "Boa tarde" : "Boa noite";
 }
 
-export function DashboardView({ firstName }: { firstName: string }) {
+export function DashboardView({ firstName, demo }: { firstName: string; demo: boolean }) {
   // Demo data depends on the viewer's clock/timezone: render it on the client only.
   const [ready, setReady] = useState(false);
   useEffect(() => setReady(true), []);
   if (!ready) return <DashboardSkeleton />;
-  return <DashboardInner firstName={firstName} />;
+  return demo ? <DashboardInner firstName={firstName} /> : <LiveDashboard firstName={firstName} />;
 }
 
 function DashboardSkeleton() {
@@ -366,26 +368,28 @@ function Kpi({
 }: {
   label: string;
   value: number;
-  delta: number;
+  delta?: number | null;
   format: (n: number) => string;
   series: number[];
   hint: string;
 }) {
-  const up = delta >= 0;
+  const up = (delta ?? 0) >= 0;
   return (
     <motion.div variants={rise} className="card card-hover relative overflow-hidden p-4 sm:p-5">
       <div className="flex items-start justify-between gap-2">
         <p className="text-[13px] font-medium text-ink-3">{label}</p>
-        <span
-          className={cn(
-            "inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[11px] font-semibold tabular",
-            up ? "bg-mint-soft text-mint" : "bg-danger-soft text-danger",
-          )}
-          title="vs. período anterior"
-        >
-          {up ? <TrendUp weight="bold" className="size-3" /> : <TrendDown weight="bold" className="size-3" />}
-          {fmt.signedPct(delta)}
-        </span>
+        {delta !== undefined && delta !== null && (
+          <span
+            className={cn(
+              "inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[11px] font-semibold tabular",
+              up ? "bg-mint-soft text-mint" : "bg-danger-soft text-danger",
+            )}
+            title="vs. período anterior"
+          >
+            {up ? <TrendUp weight="bold" className="size-3" /> : <TrendDown weight="bold" className="size-3" />}
+            {fmt.signedPct(delta)}
+          </span>
+        )}
       </div>
       <p className="mt-2 font-display text-[1.75rem] font-bold leading-none tracking-[-0.04em] sm:text-[2.1rem]">
         <CountUp value={value} format={format} />
@@ -393,7 +397,7 @@ function Kpi({
       <div className="mt-3 flex items-end justify-between gap-2">
         <p className="text-[11.5px] leading-tight text-ink-4">{hint}</p>
         <div className="hidden shrink-0 sm:block">
-          <Sparkline values={series} color={up ? "var(--mint)" : "var(--danger)"} width={96} height={32} />
+          {series.length > 1 && <Sparkline values={series} color={up ? "var(--mint)" : "var(--danger)"} width={96} height={32} />}
         </div>
       </div>
     </motion.div>
@@ -441,13 +445,11 @@ const STEPS = [
   { key: "publish", label: "Publique e acompanhe", body: "Aprove, agende e veja o que viraliza.", href: "/agenda", icon: Fire },
 ];
 
-function Checklist() {
+function Checklist({ connected = false }: { connected?: boolean }) {
   const [open, setOpen] = useState(true);
   const { projects } = useProjects();
   const done = new Set<string>();
-  try {
-    if (Object.keys(JSON.parse(localStorage.getItem("clipo-connections") ?? "{}")).length) done.add("connect");
-  } catch {}
+  if (connected) done.add("connect");
   if (projects?.length) done.add("upload");
   if (projects?.some((p) => p.clips.some((c) => c.status === "scheduled" || c.status === "exported" || c.status === "published"))) done.add("publish");
   const progress = done.size / STEPS.length;
@@ -537,6 +539,299 @@ function RecentProjects() {
           );
         })}
       </ul>
+    </motion.section>
+  );
+}
+
+// ---------------------------------------------------------------- live (members)
+
+function LiveDashboard({ firstName }: { firstName: string }) {
+  const [period, setPeriod] = useState<7 | 30 | 90>(30);
+  const state = useSocialAnalytics(period);
+  const data = state.status === "ready" ? state.data : null;
+  const connected = (data?.accounts.length ?? 0) > 0;
+
+  return (
+    <motion.div variants={stagger} initial="hidden" animate="show" className="mx-auto max-w-[1360px] px-4 py-6 sm:px-6 lg:px-10 lg:py-9">
+      <motion.header variants={rise} className="flex flex-col gap-5 md:flex-row md:items-end md:justify-between">
+        <div>
+          <p className="eyebrow mb-2">{new Date().toLocaleDateString("pt-BR", { weekday: "long", day: "numeric", month: "long" })}</p>
+          <h1 className="text-[2rem] font-bold leading-none tracking-[-0.045em] sm:text-[2.6rem]">
+            {greeting()}, <span className="accent-serif text-accent">{firstName}</span>.
+          </h1>
+          <p className="mt-2 text-ink-3">
+            {data && connected ? (
+              <>
+                Você ganhou <strong className="font-semibold text-ink">{fmt.int(data.dashboard.followers?.gained ?? 0)} seguidores</strong> nos últimos {period} dias.
+              </>
+            ) : (
+              "Seus números reais aparecem aqui assim que você conectar as redes."
+            )}
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <div className="relative flex rounded-full border border-line-2 bg-surface p-1" role="tablist" aria-label="Período">
+            {PERIODS.map((p) => (
+              <button
+                key={p.days}
+                type="button"
+                role="tab"
+                aria-selected={period === p.days}
+                onClick={() => setPeriod(p.days)}
+                className={cn("relative h-9 rounded-full px-3.5 text-sm font-medium transition-colors", period === p.days ? "text-accent-ink" : "text-ink-3 hover:text-ink")}
+              >
+                {period === p.days && <motion.span layoutId="period-pill" className="absolute inset-0 rounded-full bg-accent" transition={{ type: "spring", stiffness: 500, damping: 36 }} />}
+                <span className="relative">{p.label}</span>
+              </button>
+            ))}
+          </div>
+          <Link href="/criar" className="btn btn-primary hidden sm:inline-flex">
+            <Plus weight="bold" className="size-4" /> Novo projeto
+          </Link>
+        </div>
+      </motion.header>
+
+      <motion.div variants={rise}>
+        <Checklist connected={connected} />
+      </motion.div>
+      <RecentProjects />
+      <Tour />
+      <ClipoStats />
+
+      {state.status === "loading" && (
+        <div className="mt-6 grid grid-cols-2 gap-3 lg:grid-cols-4 lg:gap-4">
+          {Array.from({ length: 4 }).map((_, i) => (
+            <div key={i} className="skeleton h-[132px] rounded-[22px]" />
+          ))}
+        </div>
+      )}
+      {state.status === "error" && (
+        <motion.div variants={rise} className="mt-6 rounded-2xl border border-line bg-surface-2 p-4 text-sm text-ink-2">
+          {state.code === "not_configured" ? "A conexão com as redes ainda não foi ativada neste Clipo." : state.error}
+        </motion.div>
+      )}
+      {data && !connected && (
+        <motion.div variants={rise} className="mt-6 flex flex-col items-start gap-4 rounded-[22px] border border-line bg-surface p-5 sm:flex-row sm:items-center sm:p-6">
+          <div className="flex -space-x-2">
+            {(["tiktok", "instagram", "youtube"] as const).map((b) => (
+              <BrandLogo key={b} brand={b} size={40} className="rounded-xl ring-2 ring-surface" />
+            ))}
+          </div>
+          <div className="flex-1">
+            <p className="font-semibold">Conecte suas redes para ver seguidores, views e o que funciona</p>
+            <p className="text-sm text-ink-3">Login oficial de cada rede — o Clipo passa a publicar, agendar e medir cada corte.</p>
+          </div>
+          <Link href="/conexoes" className="btn btn-primary">
+            <PlugsConnected className="size-4" /> Conectar redes
+          </Link>
+        </motion.div>
+      )}
+      {data && connected && <LiveBody data={data} period={period} />}
+    </motion.div>
+  );
+}
+
+function LiveBody({ data, period }: { data: LiveData; period: number }) {
+  const [metric, setMetric] = useState<"views" | "followers">("views");
+  const d = data.dashboard;
+  const daily = d.daily ?? [];
+  const dates = daily.map((x) => x.date);
+  let acc = 0;
+  const followersCum = daily.map((x) => (acc += x.followersGained ?? 0));
+  const viewsSeries = daily.map((x) => x.views ?? 0);
+  const rel = useMemo(() => toRelPosts(data.posts), [data.posts]);
+  const withHook = useMemo(() => toRelPosts(data.posts, true), [data.posts]);
+  const cutoff = Date.now() - period * 86_400_000;
+  const inPeriod = data.posts.filter((p) => p.publishedAt && new Date(p.publishedAt).getTime() >= cutoff);
+  const perDay = dates.map((date) => inPeriod.filter((p) => p.publishedAt?.slice(0, 10) === date).length);
+  const lab = hookLab(withHook);
+  const grid = heatmap(rel);
+  const best = bestSlot(grid);
+  const top = [...data.posts].sort((a, b) => b.views - a.views).slice(0, 6);
+  const relById = new Map(rel.map((p) => [p.id, p.rel]));
+  const current = d.followers?.current ?? data.accounts.reduce((s, a) => s + (a.followers ?? 0), 0);
+  const gained = d.followers?.gained ?? 0;
+  const er = d.totals?.engagementRate ?? 0;
+
+  return (
+    <>
+      <motion.section variants={stagger} className="mt-6 grid grid-cols-2 gap-3 lg:grid-cols-4 lg:gap-4" aria-label="Indicadores">
+        <Kpi label="Seguidores" value={current} delta={current - gained > 0 ? gained / (current - gained) : null} format={fmt.compact} series={followersCum} hint={`${gained >= 0 ? "+" : ""}${fmt.compact(gained)} no período`} />
+        <Kpi label="Visualizações" value={d.totals?.views ?? 0} format={fmt.compact} series={viewsSeries} hint={`${fmt.compact(d.totals?.impressions ?? 0)} impressões`} />
+        <Kpi label="Engajamento" value={er > 1 ? er / 100 : er} format={fmt.pct} series={daily.map((x) => x.engagement ?? 0)} hint={`${fmt.compact((d.totals?.likes ?? 0) + (d.totals?.comments ?? 0) + (d.totals?.shares ?? 0) + (d.totals?.saves ?? 0))} interações`} />
+        <Kpi label="Posts no período" value={inPeriod.length} format={fmt.int} series={perDay} hint={`${(inPeriod.length / period).toLocaleString("pt-BR", { maximumFractionDigits: 1 })} por dia`} />
+      </motion.section>
+
+      <section className="mt-4 grid gap-4 lg:grid-cols-[1.65fr_1fr]">
+        <motion.div variants={rise} className="card p-5 sm:p-6">
+          <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h2 className="text-lg font-semibold tracking-[-0.02em]">{metric === "views" ? "Visualizações por dia" : "Seguidores ganhos (acumulado)"}</h2>
+              <p className="text-sm text-ink-3">Todas as redes conectadas · dados das próprias redes</p>
+            </div>
+            <div className="flex gap-1 rounded-xl bg-surface-2 p-1 text-xs font-semibold">
+              {(["views", "followers"] as const).map((m) => (
+                <button key={m} type="button" onClick={() => setMetric(m)} className={cn("rounded-lg px-2.5 py-1", metric === m ? "bg-surface text-ink shadow-sm ring-1 ring-line-2" : "text-ink-3")}>
+                  {m === "views" ? "Views" : "Seguidores"}
+                </button>
+              ))}
+            </div>
+          </div>
+          {dates.length > 1 ? (
+            <LineChart
+              series={[{ key: metric, label: metric === "views" ? "Views" : "Seguidores", color: "var(--series-1)", values: metric === "views" ? viewsSeries : followersCum }]}
+              dates={dates}
+              ariaLabel={metric === "views" ? "Visualizações por dia" : "Seguidores ganhos no período"}
+              format={(v) => (metric === "followers" ? `+${fmt.compact(v)}` : fmt.compact(v))}
+            />
+          ) : (
+            <p className="py-16 text-center text-sm text-ink-3">As redes ainda estão enviando o histórico — volta em algumas horas.</p>
+          )}
+        </motion.div>
+
+        <motion.div variants={rise} className="card flex flex-col p-5 sm:p-6">
+          <h2 className="text-lg font-semibold tracking-[-0.02em]">Suas redes</h2>
+          <p className="text-sm text-ink-3">Contas conectadas agora</p>
+          <ul className="mt-4 flex-1 divide-y divide-line">
+            {data.accounts.map((a) => {
+              const by = d.followers?.byAccount?.find((x) => x.accountId === a.id);
+              const followers = by?.current ?? a.followers;
+              return (
+                <li key={a.id} className="flex items-center gap-3 py-3">
+                  <BrandLogo brand={brandOf(a.platform)} size={36} />
+                  <div className="min-w-0 flex-1">
+                    <p className="flex items-center gap-2 text-sm font-semibold">
+                      {PLATFORM_NAMES[a.platform] ?? a.platform}
+                      <span className="inline-flex items-center gap-1 rounded-full bg-mint-soft px-1.5 py-px text-[10px] font-bold uppercase text-mint">
+                        <span className="size-1.5 animate-pulse rounded-full bg-mint" /> ao vivo
+                      </span>
+                    </p>
+                    <p className="truncate text-xs text-ink-4">{a.username ? `@${a.username.replace(/^@/, "")}` : a.name}</p>
+                  </div>
+                  <div className="text-right">
+                    <p className="font-semibold tabular">{followers !== null && followers !== undefined ? fmt.compact(followers) : "—"}</p>
+                    {by?.gained !== undefined && <p className={cn("text-xs font-medium tabular", by.gained >= 0 ? "text-mint" : "text-danger")}>{`${by.gained >= 0 ? "+" : ""}${fmt.compact(by.gained)}`}</p>}
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+          <Link href="/conexoes" className="btn btn-ghost btn-sm mt-3 self-start">
+            Gerenciar conexões <ArrowRight className="size-4" />
+          </Link>
+        </motion.div>
+      </section>
+
+      <section className="mt-4 grid gap-4 lg:grid-cols-[1.65fr_1fr]">
+        <motion.div variants={rise} className="card overflow-hidden">
+          <div className="p-5 pb-3 sm:p-6 sm:pb-3">
+            <h2 className="text-lg font-semibold tracking-[-0.02em]">Posts que mais renderam</h2>
+            <p className="text-sm text-ink-3">Views comparadas com a sua mediana na mesma rede</p>
+          </div>
+          {top.length === 0 ? (
+            <p className="px-6 pb-8 text-sm text-ink-3">Nenhum post com métricas ainda. Publique um corte pela tela de exportação ou pela agenda.</p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[620px] text-sm">
+                <thead>
+                  <tr className="text-left text-xs text-ink-4">
+                    <th className="px-5 py-2 font-medium sm:px-6">Post</th>
+                    <th className="px-3 py-2 font-medium">Gancho</th>
+                    <th className="px-3 py-2 text-right font-medium">Views</th>
+                    <th className="px-3 py-2 text-right font-medium">Engajamento</th>
+                    <th className="px-5 py-2 text-right font-medium sm:px-6">vs. mediana</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {top.map((p) => {
+                    const eng = p.views ? (p.likes + p.comments + p.shares + p.saves) / p.views : 0;
+                    const r = relById.get(p.id);
+                    return (
+                      <tr key={p.id} className="border-t border-line transition-colors hover:bg-surface-2/60">
+                        <td className="px-5 py-3 sm:px-6">
+                          <div className="flex items-center gap-3">
+                            <BrandLogo brand={brandOf(p.platform)} size={28} />
+                            <div className="min-w-0">
+                              <p className="max-w-[280px] truncate font-medium text-ink">{p.url ? <a href={p.url} target="_blank" rel="noreferrer" className="hover:underline">{p.title || "Post"}</a> : p.title || "Post"}</p>
+                              <p className="mt-0.5 text-xs text-ink-4">{p.publishedAt ? new Date(p.publishedAt).toLocaleDateString("pt-BR", { day: "2-digit", month: "short" }) : "—"}</p>
+                            </div>
+                          </div>
+                        </td>
+                        <td className="px-3 py-3">{p.hook && p.hook in HOOKS ? <span className="chip">{HOOKS[p.hook as keyof typeof HOOKS].label}</span> : <span className="text-xs text-ink-4">—</span>}</td>
+                        <td className="px-3 py-3 text-right font-medium tabular">{fmt.compact(p.views)}</td>
+                        <td className="px-3 py-3 text-right tabular text-ink-2">{fmt.pct(eng)}</td>
+                        <td className="px-5 py-3 text-right sm:px-6">{r !== undefined ? <RelPill rel={r} /> : <span className="text-xs text-ink-4">—</span>}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </motion.div>
+
+        <motion.div variants={rise} className="card flex flex-col p-5 sm:p-6">
+          <h2 className="text-lg font-semibold tracking-[-0.02em]">Agora</h2>
+          <p className="text-sm text-ink-3">Tirado dos seus próprios posts</p>
+          <ul className="mt-4 space-y-3">
+            {best.rel > 0 ? (
+              <Signal icon={<Clock weight="fill" className="size-4" />} tone="butter" title={`Seu melhor horário: ${WEEKDAYS[best.wd]}, ${HOUR_BLOCKS[best.b].short}`} body={`Posts nesse horário renderam ${fmt.mult(best.rel)} a sua mediana.`} cta={{ href: "/agenda", label: "Agendar" }} />
+            ) : (
+              <Signal icon={<Clock weight="fill" className="size-4" />} tone="butter" title="Horário ideal: ainda aprendendo" body="Com 2 posts ou mais no mesmo horário, o Clipo aponta quando você rende mais." cta={{ href: "/agenda", label: "Abrir agenda" }} />
+            )}
+            {lab[0]?.reliable ? (
+              <Signal icon={<Lightbulb weight="fill" className="size-4" />} tone="mint" title={`Ganchos de "${HOOKS[lab[0].hook].label.toLowerCase()}" lideram`} body={`${fmt.mult(lab[0].rel)} a sua mediana em ${lab[0].n} posts.`} cta={{ href: "/laboratorio", label: "Abrir laboratório" }} />
+            ) : (
+              <Signal icon={<Flask weight="fill" className="size-4" />} tone="mint" title="Laboratório de ganchos" body="Publique cortes pelo Clipo: ele guarda o tipo de gancho de cada post e compara qual prende mais." cta={{ href: "/laboratorio", label: "Ver laboratório" }} />
+            )}
+          </ul>
+        </motion.div>
+      </section>
+
+      <section className="mt-4 grid gap-4 lg:grid-cols-2">
+        <motion.div variants={rise} className="card p-5 sm:p-6">
+          <h2 className="mb-1 flex items-center gap-2 text-lg font-semibold tracking-[-0.02em]">
+            <Flask weight="fill" className="size-5 text-accent" /> Laboratório de ganchos
+          </h2>
+          <p className="mb-4 text-sm text-ink-3">Mediana de views por tipo de gancho vs. a sua mediana · só posts publicados pelo Clipo</p>
+          {withHook.length ? (
+            <RelBars rows={lab.filter((h) => h.n > 0).map((h) => ({ key: h.hook, label: HOOKS[h.hook].label, rel: h.rel, n: h.n, reliable: h.reliable, detail: `${h.n} posts` }))} />
+          ) : (
+            <p className="py-8 text-center text-sm text-ink-3">Nenhum post publicado pelo Clipo ainda.</p>
+          )}
+        </motion.div>
+        <motion.div variants={rise} className="card p-5 sm:p-6">
+          <h2 className="text-lg font-semibold tracking-[-0.02em]">Quando postar</h2>
+          <p className="mb-4 text-sm text-ink-3">Desempenho por dia e horário dos seus posts</p>
+          <Heatmap grid={grid} />
+        </motion.div>
+      </section>
+    </>
+  );
+}
+
+/** What the member did inside Clipo — always real. */
+function ClipoStats() {
+  const { projects } = useProjects();
+  if (!projects?.length) return null;
+  const clips = projects.flatMap((p) => p.clips);
+  const minutes = projects.reduce((s, p) => s + p.file.duration, 0) / 60;
+  const stats = [
+    { label: "Vídeos enviados", value: projects.length, f: fmt.int },
+    { label: "Cortes gerados", value: clips.length, f: fmt.int },
+    { label: "Exportados ou publicados", value: clips.filter((c) => ["exported", "scheduled", "published"].includes(c.status)).length, f: fmt.int },
+    { label: "Minutos de vídeo bruto", value: Math.round(minutes), f: fmt.int },
+  ];
+  return (
+    <motion.section variants={rise} className="mt-6 grid grid-cols-2 gap-3 lg:grid-cols-4" aria-label="Seu uso do Clipo">
+      {stats.map((x) => (
+        <div key={x.label} className="rounded-2xl border border-line bg-surface p-4">
+          <p className="text-xs text-ink-3">{x.label}</p>
+          <p className="mt-1 font-display text-2xl font-bold tracking-[-0.04em]">
+            <CountUp value={x.value} format={x.f} />
+          </p>
+        </div>
+      ))}
     </motion.section>
   );
 }

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { env } from "@/lib/env";
 import { getSession } from "@/lib/session";
+import { addUsage, usageSummary } from "@/lib/usage";
 
 export const maxDuration = 60;
 
@@ -44,17 +45,20 @@ export async function POST(req: Request) {
     : env.openaiKey
       ? { url: "https://api.openai.com/v1/audio/transcriptions", key: env.openaiKey, model: "whisper-1" }
       : null;
-  if (!provider) {
-    return NextResponse.json(
-      { error: "Transcrição não configurada", code: "no_provider" },
-      { status: 503 },
-    );
-  }
+  if (!provider) return NextResponse.json({ error: "Transcrição não configurada", code: "no_provider" }, { status: 503 });
 
   const form = await req.formData();
   const file = form.get("file");
   const language = String(form.get("language") ?? "pt");
+  const prompt = String(form.get("prompt") ?? "").slice(0, 600);
   if (!(file instanceof Blob)) return NextResponse.json({ error: "Arquivo de áudio ausente" }, { status: 400 });
+
+  // 16 kHz mono 16-bit WAV: 32,000 bytes per second
+  const seconds = Math.max(1, (file.size - 44) / 32000);
+  const summary = await usageSummary(session);
+  if (summary.remainingSeconds !== null && summary.remainingSeconds < seconds) {
+    return NextResponse.json({ error: "Você atingiu o limite de horas do seu plano este mês.", code: "limit", summary }, { status: 402 });
+  }
 
   const body = new FormData();
   body.append("file", file, "audio.wav");
@@ -64,6 +68,7 @@ export async function POST(req: Request) {
   body.append("timestamp_granularities[]", "segment");
   body.append("language", language);
   body.append("temperature", "0");
+  if (prompt) body.append("prompt", prompt);
 
   const r = await fetch(provider.url, { method: "POST", headers: { authorization: `Bearer ${provider.key}` }, body });
   if (!r.ok) {
@@ -71,6 +76,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Falha na transcrição", status: r.status, detail: detail.slice(0, 300) }, { status: r.status === 429 ? 429 : 502 });
   }
   const data = (await r.json()) as { text?: string; words?: ProviderWord[]; segments?: ProviderSegment[] };
+  await addUsage(session.uid, seconds, provider.model);
   const words = punctuate(data.words ?? [], data.segments ?? []);
   return NextResponse.json({ words, text: data.text ?? "" });
 }

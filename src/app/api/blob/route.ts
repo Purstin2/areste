@@ -1,0 +1,34 @@
+import { NextResponse } from "next/server";
+import { handleUpload, type HandleUploadBody } from "@vercel/blob/client";
+import { userFolder } from "@/lib/folders";
+import { getSession } from "@/lib/session";
+
+export const maxDuration = 60;
+
+/** Issues short-lived tokens so the browser uploads straight to Vercel Blob. */
+export async function POST(req: Request) {
+  const body = (await req.json()) as HandleUploadBody;
+  const session = await getSession();
+  try {
+    const result = await handleUpload({
+      body,
+      request: req,
+      onBeforeGenerateToken: async (pathname) => {
+        if (!session) throw new Error("Não autenticado");
+        if (session.role === "demo") throw new Error("A conta de demonstração não salva na nuvem");
+        const folder = `u/${userFolder(session.uid)}/`;
+        if (!pathname.startsWith(folder)) throw new Error("Caminho inválido");
+        return {
+          allowedContentTypes: ["video/*", "image/*", "audio/*"],
+          maximumSizeInBytes: 4 * 1024 * 1024 * 1024,
+          addRandomSuffix: true,
+          tokenPayload: JSON.stringify({ uid: session.uid }),
+        };
+      },
+      onUploadCompleted: async () => {},
+    });
+    return NextResponse.json(result);
+  } catch (error) {
+    return NextResponse.json({ error: error instanceof Error ? error.message : "Falha no upload" }, { status: 400 });
+  }
+}

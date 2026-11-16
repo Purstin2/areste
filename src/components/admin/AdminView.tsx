@@ -5,7 +5,16 @@ import { ArrowsClockwise, CheckCircle, Lightning, ShieldCheck, UserPlus, Warning
 import { useToast } from "@/components/ui/Toast";
 import { cn } from "@/lib/utils";
 
-type Member = { email: string; name?: string; status: string; plan?: string; source: string; updatedAt: string; history: { at: string; event: string; status: string; note?: string }[] };
+type Member = {
+  email: string;
+  name?: string;
+  status: string;
+  plan?: string;
+  source: string;
+  updatedAt: string;
+  history: { at: string; event: string; status: string; note?: string }[];
+  usage?: { seconds: number; limitSeconds: number; costUsd: number; plan: string };
+};
 type Log = { id: string; at: string; event: string; email: string | null; result: string };
 
 const STATUS: Record<string, { label: string; cls: string }> = {
@@ -106,7 +115,7 @@ export function AdminView() {
                 <tr className="text-left text-xs text-ink-4">
                   <th className="px-5 py-2 font-medium sm:px-6">E-mail</th>
                   <th className="px-3 py-2 font-medium">Status</th>
-                  <th className="px-3 py-2 font-medium">Origem</th>
+                  <th className="px-3 py-2 font-medium">Plano · uso no mês</th>
                   <th className="px-3 py-2 font-medium">Último evento</th>
                   <th className="px-5 py-2 font-medium sm:px-6" />
                 </tr>
@@ -128,7 +137,14 @@ export function AdminView() {
                     <td className="px-3 py-3">
                       <span className={cn("rounded-full px-2 py-1 text-xs font-semibold", STATUS[m.status]?.cls)}>{STATUS[m.status]?.label ?? m.status}</span>
                     </td>
-                    <td className="px-3 py-3 text-ink-3">{m.source}</td>
+                    <td className="px-3 py-3 text-xs text-ink-3">
+                      <p className="font-medium text-ink-2">{m.usage?.plan ?? m.plan ?? "—"}</p>
+                      {m.usage && (
+                        <p className="font-mono" title="Custo se a transcrição estivesse no plano pago da Groq (US$ 0,04 por hora)">
+                          {(m.usage.seconds / 3600).toLocaleString("pt-BR", { maximumFractionDigits: 1 })}h de {m.usage.limitSeconds / 3600}h · ≈ US$ {m.usage.costUsd.toFixed(2)}
+                        </p>
+                      )}
+                    </td>
                     <td className="px-3 py-3 text-xs text-ink-3">
                       {m.history[0]?.event} · {new Date(m.updatedAt).toLocaleString("pt-BR", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })}
                     </td>

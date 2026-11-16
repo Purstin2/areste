@@ -2,12 +2,15 @@
 
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { CheckCircle, DownloadSimple, Export, ShareNetwork, WarningCircle, X } from "@phosphor-icons/react";
+import { CheckCircle, CloudCheck, CloudArrowUp, DownloadSimple, Export, ShareNetwork, WarningCircle, X } from "@phosphor-icons/react";
 import type { CaptionFont } from "@/engine/captions";
+import { cloudEnabled, uploadToCloud } from "@/engine/cloud";
 import { exportClip, fileNameFor, type ExportQuality } from "@/engine/export";
 import { getFile } from "@/engine/store";
 import type { Clip, Project } from "@/engine/types";
+import { askPermission, notify } from "@/lib/notify";
 import { cn } from "@/lib/utils";
+import { PublishPanel } from "./PublishPanel";
 
 export function ExportDialog({
   open,
@@ -22,7 +25,7 @@ export function ExportDialog({
   project: Project;
   clip: Clip;
   fonts: Record<CaptionFont, string> | null;
-  onDone: () => void;
+  onDone: (exportUrl?: string) => void;
 }) {
   const [quality, setQuality] = useState<ExportQuality>("1080");
   const [state, setState] = useState<"idle" | "running" | "done" | "error">("idle");
@@ -30,6 +33,7 @@ export function ExportDialog({
   const [label, setLabel] = useState("");
   const [result, setResult] = useState<{ url: string; blob: Blob } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [cloud, setCloud] = useState<{ status: "off" | "uploading" | "done" | "error"; progress: number; url?: string }>({ status: "off", progress: 0 });
   const abortRef = useRef<AbortController | null>(null);
   const started = useRef(0);
 
@@ -41,14 +45,28 @@ export function ExportDialog({
       setError(null);
       if (result) URL.revokeObjectURL(result.url);
       setResult(null);
+      setCloud({ status: "off", progress: 0 });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
+
+  async function saveToCloud(blob: Blob) {
+    if (!cloudEnabled()) return;
+    setCloud({ status: "uploading", progress: 0 });
+    try {
+      const url = await uploadToCloud("exports", `${project.id}-${clip.id}-${fileNameFor(clip)}`, blob, (p) => setCloud({ status: "uploading", progress: p }));
+      setCloud({ status: "done", progress: 1, url });
+      onDone(url);
+    } catch {
+      setCloud({ status: "error", progress: 0 });
+    }
+  }
 
   async function run() {
     if (!fonts) return;
     setState("running");
     setError(null);
+    void askPermission();
     started.current = performance.now();
     const ac = new AbortController();
     abortRef.current = ac;
@@ -69,7 +87,9 @@ export function ExportDialog({
       });
       setResult({ blob, url: URL.createObjectURL(blob) });
       setState("done");
+      notify("export", "Exportação concluída", clip.title);
       onDone();
+      void saveToCloud(blob);
     } catch (e) {
       if ((e as Error).name === "AbortError") {
         setState("idle");
@@ -91,6 +111,7 @@ export function ExportDialog({
   const elapsed = state === "running" ? (performance.now() - started.current) / 1000 : 0;
   const eta = progress > 0.05 ? Math.max(0, elapsed / progress - elapsed) : null;
   const canShare = typeof navigator !== "undefined" && "share" in navigator;
+  const videoUrl = cloud.url ?? clip.exportUrl ?? null;
 
   return (
     <AnimatePresence>
@@ -104,21 +125,23 @@ export function ExportDialog({
             animate={{ y: 0, opacity: 1, scale: 1 }}
             exit={{ y: 30, opacity: 0 }}
             transition={{ type: "spring", stiffness: 380, damping: 34 }}
-            className="w-full max-w-md rounded-t-[28px] border border-line-2 bg-surface p-6 pb-[calc(1.5rem+env(safe-area-inset-bottom))] sm:rounded-[28px]"
+            className="max-h-[92dvh] w-full max-w-md overflow-y-auto rounded-t-[28px] border border-line-2 bg-surface p-6 pb-[calc(1.5rem+env(safe-area-inset-bottom))] sm:rounded-[28px]"
           >
             <div className="flex items-start justify-between gap-4">
-              <div>
-                <p className="eyebrow mb-1">Exportar</p>
+              <div className="min-w-0">
+                <p className="eyebrow mb-1">Exportar · {clip.edits.format}</p>
                 <h2 className="text-xl font-bold tracking-[-0.03em]">{clip.title}</h2>
               </div>
-              <button type="button" onClick={onClose} className="btn btn-soft btn-icon btn-sm" aria-label="Fechar">
+              <button type="button" onClick={onClose} className="btn btn-soft btn-icon btn-sm shrink-0" aria-label="Fechar">
                 <X className="size-4" />
               </button>
             </div>
 
             {state === "idle" && (
               <>
-                <p className="mt-4 text-sm text-ink-3">O arquivo é gerado aqui no seu navegador — nada sobe para servidor nenhum.</p>
+                <p className="mt-4 text-sm text-ink-3">
+                  O vídeo é renderizado aqui no seu navegador, sem fila.{cloudEnabled() ? " Depois ele fica guardado na sua nuvem do Clipo para publicar e baixar de qualquer aparelho." : ""}
+                </p>
                 <div className="mt-5 grid grid-cols-2 gap-2">
                   {(["720", "1080"] as const).map((q) => (
                     <button
@@ -135,6 +158,11 @@ export function ExportDialog({
                 <button type="button" onClick={run} disabled={!fonts} className="btn btn-primary btn-lg mt-5 w-full">
                   <Export weight="bold" className="size-5" /> Exportar MP4
                 </button>
+                {clip.exportUrl && (
+                  <a href={clip.exportUrl} target="_blank" rel="noreferrer" className="btn btn-ghost btn-sm mt-2 w-full">
+                    <CloudCheck className="size-4" /> Abrir a última exportação salva
+                  </a>
+                )}
               </>
             )}
 
@@ -159,7 +187,7 @@ export function ExportDialog({
                 <div className="flex items-center gap-2 text-sm font-semibold text-mint">
                   <CheckCircle weight="fill" className="size-5" /> Corte pronto para postar
                 </div>
-                <video src={result.url} controls playsInline className="mx-auto mt-4 max-h-[46vh] rounded-2xl bg-black" />
+                <video src={result.url} controls playsInline className="mx-auto mt-4 max-h-[40vh] rounded-2xl bg-black" />
                 <div className="mt-4 grid grid-cols-2 gap-2">
                   <a href={result.url} download={fileNameFor(clip)} className="btn btn-primary">
                     <DownloadSimple weight="bold" className="size-4" /> Baixar
@@ -174,6 +202,22 @@ export function ExportDialog({
                     </button>
                   )}
                 </div>
+                {cloud.status !== "off" && (
+                  <p className={cn("mt-3 flex items-center gap-1.5 text-xs", cloud.status === "error" ? "text-danger" : "text-ink-3")}>
+                    {cloud.status === "done" ? <CloudCheck className="size-4 text-mint" /> : <CloudArrowUp className="size-4" />}
+                    {cloud.status === "uploading" && `Salvando na sua nuvem… ${Math.round(cloud.progress * 100)}%`}
+                    {cloud.status === "done" && "Salvo na sua nuvem do Clipo"}
+                    {cloud.status === "error" && (
+                      <>
+                        Não deu para salvar na nuvem.{" "}
+                        <button type="button" className="underline" onClick={() => void saveToCloud(result.blob)}>
+                          Tentar de novo
+                        </button>
+                      </>
+                    )}
+                  </p>
+                )}
+                {cloudEnabled() && <PublishPanel project={project} clip={clip} videoUrl={videoUrl} />}
               </div>
             )}
 

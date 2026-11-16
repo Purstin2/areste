@@ -1,34 +1,97 @@
 import { NextResponse } from "next/server";
-import { aiErrorMessage, rankClips, type SentenceIn } from "@/lib/ai";
-import { env } from "@/lib/env";
+import { chatJSON, LLMError, textProvider } from "@/lib/llm";
 import { getSession } from "@/lib/session";
 
-export const maxDuration = 60;
+export const maxDuration = 120;
+
+const HOOKS = ["pergunta", "erro", "lista", "segredo", "historia", "polemica"] as const;
+
+type In = { id: string; text: string; duration: number };
+type Out = {
+  id: string;
+  hook: number;
+  clarity: number;
+  value: number;
+  emotion: number;
+  title: string;
+  hookLine: string;
+  hookType: (typeof HOOKS)[number];
+  why: string[];
+  keep: boolean;
+};
+
+const SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  required: ["clips"],
+  properties: {
+    clips: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["id", "hook", "clarity", "value", "emotion", "title", "hookLine", "hookType", "why", "keep"],
+        properties: {
+          id: { type: "string" },
+          hook: { type: "integer" },
+          clarity: { type: "integer" },
+          value: { type: "integer" },
+          emotion: { type: "integer" },
+          title: { type: "string" },
+          hookLine: { type: "string" },
+          hookType: { type: "string", enum: [...HOOKS] },
+          why: { type: "array", items: { type: "string" } },
+          keep: { type: "boolean" },
+        },
+      },
+    },
+  },
+};
+
+const SYSTEM = `Você é editor-chefe de cortes virais para TikTok, Reels e Shorts no Brasil.
+Avalie cada trecho candidato de um vídeo bruto com honestidade — a maioria dos trechos é mediana.
+
+Notas de 0 a 10 (inteiros):
+- hook: a primeira frase faz alguém parar de rolar o feed? (pergunta forte, número, quebra de padrão, segredo, erro comum, polêmica). Frase genérica = 2 a 4.
+- clarity: o trecho se entende sozinho, sem o resto do vídeo, e termina numa ideia completa?
+- value: entrega algo concreto — dica, número, história com virada, informação nova?
+- emotion: provoca reação — surpresa, riso, indignação, identificação?
+
+Também:
+- title: chamada curta para o post, em português do Brasil, até 60 caracteres, no tom do criador, sem aspas.
+- hookLine: frase de gancho para aparecer na tela nos 3 primeiros segundos, até 70 caracteres, baseada no que é dito.
+- hookType: o tipo de gancho predominante.
+- why: 2 motivos curtos (até 70 caracteres cada), em minúsculas, explicando a nota.
+- keep: false se o trecho não funciona sozinho de jeito nenhum.
+Use exatamente os ids recebidos.`;
 
 export async function POST(req: Request) {
   if (!(await getSession())) return NextResponse.json({ error: "Não autenticado" }, { status: 401 });
-  if (!env.anthropicKey) return NextResponse.json({ error: "IA não configurada", code: "no_key" }, { status: 503 });
+  const provider = textProvider();
+  if (!provider) return NextResponse.json({ error: "IA não configurada", code: "no_key" }, { status: 503 });
 
-  const body = (await req.json().catch(() => null)) as {
-    sentences?: SentenceIn[];
-    minSec?: number;
-    maxSec?: number;
-    maxClips?: number;
-    keywords?: string;
-  } | null;
-  if (!body?.sentences?.length) return NextResponse.json({ error: "Transcrição vazia" }, { status: 400 });
+  const body = (await req.json().catch(() => null)) as { candidates?: In[] } | null;
+  const candidates = (body?.candidates ?? []).slice(0, 30).map((c) => ({ ...c, text: c.text.slice(0, 900) }));
+  if (!candidates.length) return NextResponse.json({ error: "Nenhum candidato" }, { status: 400 });
 
+  // small batches keep each request under the free tier's tokens-per-minute cap
+  const results: Out[] = [];
   try {
-    const clips = await rankClips({
-      sentences: body.sentences.slice(0, 1500),
-      minSec: body.minSec ?? 18,
-      maxSec: body.maxSec ?? 75,
-      maxClips: Math.min(20, body.maxClips ?? 10),
-      keywords: body.keywords,
-    });
-    if (!clips) return NextResponse.json({ error: "Sem resposta da IA" }, { status: 502 });
-    return NextResponse.json({ clips });
+    for (let i = 0; i < candidates.length; i += 7) {
+      const batch = candidates.slice(i, i + 7);
+      const user = batch.map((c) => `[${c.id}] (${Math.round(c.duration)} s)\n${c.text}`).join("\n\n");
+      const out = await chatJSON<{ clips: Out[] }>({ system: SYSTEM, user, schema: SCHEMA, name: "clip_review", maxTokens: 2600 });
+      results.push(...(out.clips ?? []));
+    }
   } catch (err) {
-    return NextResponse.json({ error: aiErrorMessage(err) }, { status: 502 });
+    if (!results.length) {
+      const status = err instanceof LLMError ? err.status : 502;
+      return NextResponse.json({ error: err instanceof Error ? err.message : "Falha na IA" }, { status });
+    }
   }
+  const clamp = (n: number) => Math.max(0, Math.min(10, Math.round(Number(n) || 0)));
+  return NextResponse.json({
+    provider: provider.label,
+    results: results.map((r) => ({ ...r, hook: clamp(r.hook), clarity: clamp(r.clarity), value: clamp(r.value), emotion: clamp(r.emotion), title: String(r.title).slice(0, 80), hookLine: String(r.hookLine).slice(0, 90) })),
+  });
 }

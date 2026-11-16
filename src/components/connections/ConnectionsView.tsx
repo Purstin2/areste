@@ -1,65 +1,85 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { AnimatePresence, motion } from "motion/react";
-import {
-  ArrowSquareOut,
-  At,
-  CheckCircle,
-  Clock,
-  GoogleLogo,
-  Hourglass,
-  LinkedinLogo,
-  Lightning,
-  ShieldCheck,
-  TiktokLogo,
-  X,
-  XLogo,
-  YoutubeLogo,
-  InstagramLogo,
-  FacebookLogo,
-  PlayCircle,
-} from "@phosphor-icons/react";
-import type { Icon } from "@phosphor-icons/react";
+import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
+import { useCallback, useEffect, useState } from "react";
+import { motion } from "motion/react";
+import { ArrowSquareOut, CheckCircle, Info, LockKey, ShieldCheck, SignOut, WarningCircle } from "@phosphor-icons/react";
+import { BrandLogo, brandOf, PLATFORM_NAMES } from "@/components/ui/BrandLogo";
 import { useToast } from "@/components/ui/Toast";
 import { cn, fmt } from "@/lib/utils";
 
-type Net = "youtube" | "tiktok" | "instagram" | "facebook" | "kwai" | "linkedin" | "x";
-type Conn = { handle: string; mode: "public" | "demo" | "oauth"; at: string; followers?: number; title?: string; avatar?: string };
-const KEY = "clipo-connections";
+type Account = { id: string; platform: string; username: string; name: string; avatar: string | null; followers: number | null; healthy: boolean };
 
-const NETS: { id: Net; label: string; icon: Icon; color: string; what: string; official: string; publicOk: boolean }[] = [
-  { id: "youtube", label: "YouTube", icon: YoutubeLogo, color: "var(--series-1)", what: "Shorts e vídeos longos · inscritos, views, likes", official: "Login Google + verificação do app", publicOk: true },
-  { id: "tiktok", label: "TikTok", icon: TiktokLogo, color: "var(--series-2)", what: "Vídeos · seguidores, views, curtidas", official: "Auditoria da Content Posting API", publicOk: true },
-  { id: "instagram", label: "Instagram", icon: InstagramLogo, color: "var(--series-3)", what: "Reels · alcance, views, salvos (conta profissional)", official: "Revisão do app pela Meta", publicOk: true },
-  { id: "facebook", label: "Facebook", icon: FacebookLogo, color: "var(--series-4)", what: "Reels da página · alcance e views", official: "Revisão do app pela Meta", publicOk: true },
-  { id: "kwai", label: "Kwai", icon: PlayCircle, color: "#ff8a3d", what: "Vídeos curtos · popular no Brasil", official: "Sem API pública — exportar e postar", publicOk: false },
-  { id: "linkedin", label: "LinkedIn", icon: LinkedinLogo, color: "#4c8bd6", what: "Vídeos nativos · impressões", official: "Programa de parceiros do LinkedIn", publicOk: false },
-  { id: "x", label: "X (Twitter)", icon: XLogo, color: "#a7a7a7", what: "Vídeos · impressões", official: "API paga do X", publicOk: false },
+const NETS: { id: string; what: string; publish: boolean }[] = [
+  { id: "tiktok", what: "Publica vídeos e lê views, curtidas e seguidores", publish: true },
+  { id: "instagram", what: "Publica Reels (conta profissional) e lê alcance e salvos", publish: true },
+  { id: "youtube", what: "Publica Shorts e vídeos e lê inscritos e views", publish: true },
+  { id: "facebook", what: "Publica Reels da sua página e lê alcance", publish: true },
+  { id: "linkedin", what: "Publica vídeos nativos e lê impressões", publish: true },
+  { id: "twitter", what: "Publica vídeos no X e lê impressões", publish: true },
+  { id: "threads", what: "Publica vídeos no Threads", publish: true },
+  { id: "pinterest", what: "Publica Idea Pins em vídeo", publish: true },
+  { id: "kwai", what: "Sem API pública — exporte o corte e poste pelo app do Kwai", publish: false },
 ];
 
-function load(): Partial<Record<Net, Conn>> {
-  try {
-    return JSON.parse(localStorage.getItem(KEY) ?? "{}");
-  } catch {
-    return {};
-  }
-}
-
-export function ConnectionsView({ youtubeKey, googleLogin }: { youtubeKey: boolean; googleLogin: boolean }) {
+export function ConnectionsView() {
   const toast = useToast();
-  const [conns, setConns] = useState<Partial<Record<Net, Conn>>>({});
-  const [open, setOpen] = useState<Net | null>(null);
-  useEffect(() => setConns(load()), []);
+  const router = useRouter();
+  const search = useSearchParams();
+  const [accounts, setAccounts] = useState<Account[] | null>(null);
+  const [state, setState] = useState<{ configured: boolean; demo: boolean; error?: string } | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
 
-  const save = (next: Partial<Record<Net, Conn>>) => {
-    setConns(next);
-    try {
-      localStorage.setItem(KEY, JSON.stringify(next));
-    } catch {}
-  };
+  const load = useCallback(async () => {
+    const r = await fetch("/api/social/accounts", { cache: "no-store" }).catch(() => null);
+    const j = (await r?.json().catch(() => null)) as { configured?: boolean; demo?: boolean; accounts?: Account[]; error?: string } | null;
+    if (!r?.ok) {
+      setState({ configured: true, demo: false, error: j?.error ?? "Não consegui falar com as redes agora." });
+      setAccounts([]);
+      return;
+    }
+    setState({ configured: !!j?.configured, demo: !!j?.demo });
+    setAccounts(j?.accounts ?? []);
+  }, []);
 
-  const connected = Object.keys(conns).length;
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  // back from the network's login page
+  useEffect(() => {
+    const p = search.get("conectado");
+    if (!p) return;
+    toast({ title: `${PLATFORM_NAMES[p] ?? p} conectado`, body: "Já dá para publicar e acompanhar as métricas por aqui." });
+    router.replace("/conexoes");
+    void load();
+  }, [search, router, toast, load]);
+
+  async function connect(platform: string) {
+    setBusy(platform);
+    const r = await fetch(`/api/social/connect?platform=${platform}`).catch(() => null);
+    const j = (await r?.json().catch(() => null)) as { url?: string; error?: string } | null;
+    if (!r?.ok || !j?.url) {
+      setBusy(null);
+      return toast({ title: "Não foi possível conectar", body: j?.error, tone: "error" });
+    }
+    window.location.assign(j.url);
+  }
+
+  async function disconnect(a: Account) {
+    if (!confirm(`Desconectar ${a.username ? `@${a.username}` : PLATFORM_NAMES[a.platform]}? Posts agendados para essa conta não serão publicados.`)) return;
+    setBusy(a.id);
+    const r = await fetch(`/api/social/accounts?id=${encodeURIComponent(a.id)}`, { method: "DELETE" }).catch(() => null);
+    setBusy(null);
+    if (!r?.ok) return toast({ title: "Não foi possível desconectar", tone: "error" });
+    toast({ title: "Conta desconectada", tone: "info" });
+    void load();
+  }
+
+  const byNet = (id: string) => (accounts ?? []).filter((a) => a.platform === id);
+  const total = accounts?.length ?? 0;
+  const locked = state?.demo || state?.configured === false;
 
   return (
     <div className="mx-auto max-w-[1180px] px-4 py-6 sm:px-6 lg:px-10 lg:py-9">
@@ -67,82 +87,93 @@ export function ConnectionsView({ youtubeKey, googleLogin }: { youtubeKey: boole
         <p className="eyebrow mb-2">Plug and play</p>
         <h1 className="text-[2rem] font-bold leading-[1.02] tracking-[-0.045em] sm:text-[2.6rem]">Conexões</h1>
         <p className="mt-2 text-ink-3">
-          Conecte cada rede uma vez e o Clipo passa a medir, comparar e publicar sozinho. Nenhum código, nenhuma senha — só o botão de cada plataforma.
+          Clique, entre na rede pela página oficial dela e pronto: o Clipo publica, agenda e mostra as métricas reais de cada conta. Sua senha nunca passa pelo Clipo.
         </p>
       </header>
 
       <div className="mt-6 grid gap-3 sm:grid-cols-3">
-        <Stat icon={<CheckCircle weight="fill" className="size-5 text-mint" />} label="Redes conectadas" value={`${connected} de ${NETS.length}`} />
-        <Stat icon={<Lightning weight="fill" className="size-5 text-butter" />} label="Atualização das métricas" value="a cada 6 horas" />
-        <Stat icon={<ShieldCheck weight="fill" className="size-5 text-accent" />} label="Segurança" value="tokens criptografados" />
+        <Stat icon={<CheckCircle weight="fill" className="size-5 text-mint" />} label="Contas conectadas" value={accounts === null ? "…" : String(total)} />
+        <Stat icon={<ShieldCheck weight="fill" className="size-5 text-accent" />} label="Login" value="OAuth oficial de cada rede" />
+        <Stat icon={<LockKey weight="fill" className="size-5 text-butter" />} label="Acesso" value="só publicar e ler métricas" />
       </div>
 
+      {state?.demo && (
+        <Notice tone="info">
+          Esta é a conta de demonstração. Para conectar suas redes de verdade, entre com a conta de assinante.{" "}
+          <Link href="/assinar" className="font-semibold underline">
+            Ver planos
+          </Link>
+        </Notice>
+      )}
+      {state?.configured === false && !state.demo && <Notice tone="warn">A publicação automática ainda não foi ativada neste Clipo (chave do serviço de redes ausente).</Notice>}
+      {state?.error && <Notice tone="warn">{state.error}</Notice>}
+
       <ul className="mt-6 grid gap-3 md:grid-cols-2">
-        {NETS.map((n) => {
-          const c = conns[n.id];
-          const Icon = n.icon;
+        {NETS.map((n, i) => {
+          const list = byNet(n.id);
           return (
-            <li key={n.id} className="card card-hover flex items-center gap-4 p-4">
-              <span className="grid size-12 shrink-0 place-items-center rounded-2xl" style={{ background: `color-mix(in oklab, ${n.color} 16%, transparent)`, color: n.color }}>
-                <Icon weight="fill" className="size-6" />
-              </span>
-              <div className="min-w-0 flex-1">
-                <p className="flex items-center gap-2 font-semibold">
-                  {n.label}
-                  {c && (
-                    <span className={cn("rounded-full px-1.5 py-px text-[10px] font-bold uppercase", c.mode === "public" ? "bg-mint-soft text-mint" : "bg-butter-soft text-butter")}>
-                      {c.mode === "public" ? "ao vivo" : "demo"}
-                    </span>
-                  )}
-                </p>
-                <p className="truncate text-xs text-ink-3">{c ? `${c.title ?? c.handle}${c.followers ? ` · ${fmt.compact(c.followers)} seguidores` : ""}` : n.what}</p>
+            <motion.li key={n.id} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.03 }} className="card p-4">
+              <div className="flex items-center gap-4">
+                <BrandLogo brand={brandOf(n.id)} size={48} />
+                <div className="min-w-0 flex-1">
+                  <p className="flex items-center gap-2 font-semibold">
+                    {PLATFORM_NAMES[n.id]}
+                    {list.length > 0 && <span className="rounded-full bg-mint-soft px-1.5 py-px text-[10px] font-bold uppercase text-mint">conectado</span>}
+                  </p>
+                  <p className="text-xs text-ink-3">{n.what}</p>
+                </div>
+                {n.publish ? (
+                  <button type="button" disabled={locked || accounts === null || busy !== null} onClick={() => connect(n.id)} className={cn("btn btn-sm shrink-0", list.length ? "btn-ghost" : "btn-primary")}>
+                    {busy === n.id ? "Abrindo…" : list.length ? "Adicionar outra" : "Conectar"}
+                    {busy !== n.id && <ArrowSquareOut className="size-4" />}
+                  </button>
+                ) : (
+                  <span className="chip shrink-0 text-[11px]">exportar e postar</span>
+                )}
               </div>
-              {c ? (
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-sm"
-                  onClick={() => {
-                    const next = { ...conns };
-                    delete next[n.id];
-                    save(next);
-                    toast({ title: `${n.label} desconectado`, tone: "info" });
-                  }}
-                >
-                  Desconectar
-                </button>
-              ) : (
-                <button type="button" className="btn btn-primary btn-sm" onClick={() => setOpen(n.id)}>
-                  Conectar
-                </button>
+              {list.length > 0 && (
+                <ul className="mt-3 space-y-1.5 border-t border-line pt-3">
+                  {list.map((a) => (
+                    <li key={a.id} className="flex items-center gap-3">
+                      {a.avatar ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img src={a.avatar} alt="" className="size-8 rounded-full object-cover" referrerPolicy="no-referrer" />
+                      ) : (
+                        <span className="grid size-8 place-items-center rounded-full bg-surface-3 text-xs font-bold">{(a.username || a.name || "?").slice(0, 1).toUpperCase()}</span>
+                      )}
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-sm font-medium">{a.username ? `@${a.username.replace(/^@/, "")}` : a.name}</span>
+                        <span className="block text-[11px] text-ink-4">
+                          {a.followers !== null ? `${fmt.compact(a.followers)} seguidores` : "métricas chegam em algumas horas"}
+                          {!a.healthy && " · precisa reconectar"}
+                        </span>
+                      </span>
+                      {!a.healthy && <WarningCircle weight="fill" className="size-4 text-butter" />}
+                      <button type="button" onClick={() => disconnect(a)} disabled={busy !== null} className="btn btn-soft btn-icon btn-sm" aria-label="Desconectar" title="Desconectar">
+                        <SignOut className="size-4" />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
               )}
-            </li>
+            </motion.li>
           );
         })}
       </ul>
 
-      <section className="card mt-6 p-5 sm:p-6">
-        <h2 className="flex items-center gap-2 font-semibold">
-          <GoogleLogo weight="bold" className="size-5" /> Conta Google
-        </h2>
-        <p className="mt-1 text-sm text-ink-3">
-          {googleLogin ? "Login com Google ativo. Use a mesma conta para conectar o YouTube." : "O login com Google será ativado quando o Client ID for configurado."}
-        </p>
-      </section>
+      <p className="mt-6 flex items-start gap-2 text-xs text-ink-4">
+        <Info className="mt-0.5 size-4 shrink-0" />
+        Instagram precisa ser conta profissional (criador ou empresa). O TikTok publica só como público. A conexão usa a Zernio, parceira oficial das redes — você pode revogar o acesso a qualquer momento aqui ou nas configurações da própria rede.
+      </p>
+    </div>
+  );
+}
 
-      <AnimatePresence>
-        {open && (
-          <ConnectDialog
-            net={NETS.find((n) => n.id === open)!}
-            youtubeKey={youtubeKey}
-            onClose={() => setOpen(null)}
-            onConnected={(c) => {
-              save({ ...conns, [open]: c });
-              setOpen(null);
-              toast({ title: "Conectado!", body: c.mode === "public" ? "Puxamos os dados públicos ao vivo." : "Usando dados de demonstração até a conexão oficial ser aprovada." });
-            }}
-          />
-        )}
-      </AnimatePresence>
+function Notice({ tone, children }: { tone: "info" | "warn"; children: React.ReactNode }) {
+  return (
+    <div className={cn("mt-4 flex gap-3 rounded-2xl border p-4 text-sm", tone === "warn" ? "border-warning/30 bg-[color-mix(in_oklab,var(--warning)_10%,transparent)]" : "border-line bg-surface-2")}>
+      <Info weight="fill" className={cn("mt-0.5 size-4 shrink-0", tone === "warn" ? "text-warning" : "text-ink-3")} />
+      <p className="text-ink-2">{children}</p>
     </div>
   );
 }
@@ -156,84 +187,5 @@ function Stat({ icon, label, value }: { icon: React.ReactNode; label: string; va
         <p className="font-semibold">{value}</p>
       </div>
     </div>
-  );
-}
-
-function ConnectDialog({ net, youtubeKey, onClose, onConnected }: { net: (typeof NETS)[number]; youtubeKey: boolean; onClose: () => void; onConnected: (c: Conn) => void }) {
-  const [handle, setHandle] = useState("");
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const Icon = net.icon;
-
-  async function connectPublic() {
-    const h = handle.trim().replace(/^@?/, "@");
-    if (h.length < 3) return setError("Digite o @ da conta.");
-    setLoading(true);
-    setError(null);
-    if (net.id === "youtube" && youtubeKey) {
-      const r = await fetch(`/api/youtube?handle=${encodeURIComponent(h)}`);
-      const data = (await r.json().catch(() => ({}))) as { channel?: { title: string; subscribers: number; avatar?: string }; error?: string };
-      setLoading(false);
-      if (!r.ok || !data.channel) return setError(data.error ?? "Não encontramos esse canal.");
-      return onConnected({ handle: h, mode: "public", at: new Date().toISOString(), followers: data.channel.subscribers, title: data.channel.title, avatar: data.channel.avatar });
-    }
-    setLoading(false);
-    onConnected({ handle: h, mode: "demo", at: new Date().toISOString() });
-  }
-
-  return (
-    <motion.div className="fixed inset-0 z-[80] grid place-items-end bg-black/60 backdrop-blur-sm sm:place-items-center" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
-      <motion.div
-        role="dialog"
-        aria-modal="true"
-        initial={{ y: 40, opacity: 0 }}
-        animate={{ y: 0, opacity: 1 }}
-        exit={{ y: 30, opacity: 0 }}
-        transition={{ type: "spring", stiffness: 380, damping: 34 }}
-        className="w-full max-w-md rounded-t-[28px] border border-line-2 bg-surface p-6 pb-[calc(1.5rem+env(safe-area-inset-bottom))] sm:rounded-[28px]"
-      >
-        <div className="flex items-start justify-between">
-          <span className="grid size-12 place-items-center rounded-2xl" style={{ background: `color-mix(in oklab, ${net.color} 16%, transparent)`, color: net.color }}>
-            <Icon weight="fill" className="size-6" />
-          </span>
-          <button type="button" className="btn btn-soft btn-icon btn-sm" onClick={onClose} aria-label="Fechar">
-            <X className="size-4" />
-          </button>
-        </div>
-        <h2 className="mt-4 text-xl font-bold tracking-[-0.03em]">Conectar {net.label}</h2>
-        <p className="mt-1 text-sm text-ink-3">{net.what}</p>
-
-        <div className="mt-5 rounded-2xl border border-line p-4">
-          <p className="flex items-center gap-2 text-sm font-semibold">
-            <Hourglass weight="fill" className="size-4 text-butter" /> Conexão oficial (publicar + métricas completas)
-          </p>
-          <p className="mt-1 text-xs text-ink-3">
-            {net.official}. {net.publicOk ? "Em aprovação — em modo de teste já funciona com contas cadastradas." : "Por enquanto, exporte o corte e poste pelo app."}
-          </p>
-          <button type="button" disabled className="btn btn-ghost btn-sm mt-3 w-full">
-            <Clock className="size-4" /> Aguardando aprovação da plataforma
-          </button>
-        </div>
-
-        {net.publicOk && (
-          <div className="mt-3 rounded-2xl border border-accent/40 bg-accent-soft p-4">
-            <p className="flex items-center gap-2 text-sm font-semibold">
-              <Lightning weight="fill" className="size-4 text-accent" /> Acompanhar agora por @usuário
-            </p>
-            <p className="mt-1 text-xs text-ink-3">
-              {net.id === "youtube" && youtubeKey ? "Dados públicos ao vivo do canal (inscritos, views e vídeos recentes)." : "Começa com dados de demonstração e troca pelos reais assim que a conexão oficial liberar."}
-            </p>
-            <div className="relative mt-3">
-              <At className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-ink-4" />
-              <input value={handle} onChange={(e) => setHandle(e.target.value)} placeholder="seucanal" className="input pl-9 text-sm" onKeyDown={(e) => e.key === "Enter" && connectPublic()} />
-            </div>
-            {error && <p className="mt-2 text-xs text-danger">{error}</p>}
-            <button type="button" onClick={connectPublic} disabled={loading} className="btn btn-primary mt-3 w-full">
-              {loading ? "Buscando…" : "Conectar"} <ArrowSquareOut className="size-4" />
-            </button>
-          </div>
-        )}
-      </motion.div>
-    </motion.div>
   );
 }
