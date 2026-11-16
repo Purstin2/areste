@@ -78,8 +78,17 @@ function DashboardSkeleton() {
   );
 }
 
+type LiveConn = { mode: string; followers?: number; title?: string; handle: string };
+
 function DashboardInner({ firstName }: { firstName: string }) {
   const [period, setPeriod] = useState<7 | 30 | 90>(30);
+  const [conns] = useState<Record<string, LiveConn>>(() => {
+    try {
+      return JSON.parse(localStorage.getItem("clipo-connections") ?? "{}");
+    } catch {
+      return {};
+    }
+  });
   const data = useMemo(() => demoDataset(120), []);
   const rel = useMemo(() => withRelative(data.posts), [data]);
   const s = useMemo(() => summarize(data, period), [data, period]);
@@ -188,6 +197,7 @@ function DashboardInner({ firstName }: { firstName: string }) {
           <ul className="mt-4 flex-1 divide-y divide-line">
             {PLATFORM_LIST.map((p) => {
               const acc = data.accounts.find((a) => a.platform === p)!;
+              const live = conns[p]?.mode === "public" && conns[p]?.followers ? conns[p] : null;
               const gain = lastDay.followers[p] - firstDay.followers[p];
               const pct = gain / firstDay.followers[p];
               return (
@@ -196,12 +206,18 @@ function DashboardInner({ firstName }: { firstName: string }) {
                   <div className="min-w-0 flex-1">
                     <p className="flex items-center gap-2 text-sm font-semibold">
                       {PLATFORMS[p].label}
-                      <span className="rounded-full bg-surface-3 px-1.5 py-px text-[10px] font-medium text-ink-3">demo</span>
+                      {live ? (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-mint-soft px-1.5 py-px text-[10px] font-bold uppercase text-mint">
+                          <span className="size-1.5 animate-pulse rounded-full bg-mint" /> ao vivo
+                        </span>
+                      ) : (
+                        <span className="rounded-full bg-surface-3 px-1.5 py-px text-[10px] font-medium text-ink-3">demo</span>
+                      )}
                     </p>
-                    <p className="truncate text-xs text-ink-4">{acc.handle}</p>
+                    <p className="truncate text-xs text-ink-4">{live?.title ?? acc.handle}</p>
                   </div>
                   <div className="text-right">
-                    <p className="font-semibold tabular">{fmt.compact(lastDay.followers[p])}</p>
+                    <p className="font-semibold tabular">{fmt.compact(live?.followers ?? lastDay.followers[p])}</p>
                     <p className={cn("text-xs font-medium tabular", gain >= 0 ? "text-mint" : "text-danger")}>
                       +{fmt.compact(gain)} · {fmt.pct(pct)}
                     </p>

@@ -1,4 +1,5 @@
 import { captionWords, emojiFor, paginate, styleById, type CaptionFont, type CaptionPage, type CaptionStyle } from "./captions";
+import { drawBackground, type BackgroundId } from "./backgrounds";
 import { buildTimeline, type Timeline } from "./timing";
 import type { Clip, Format, Project } from "./types";
 
@@ -150,7 +151,9 @@ export function drawFrame(ctx: Ctx2D, W: number, H: number, src: CanvasImageSour
       drawSource(ctx, src, srcW, srcH, (W - w2) / 2, (H - fh) / 2 - H * 0.04, w2, fh, 0.5, zoom > 1 ? 1.04 : 1);
     } else if (e.layout === "split" && H > W) {
       drawSource(ctx, src, srcW, srcH, 0, 0, W, H / 2, cx, zoom, 0.45);
-      drawBlurred(ctx, scene, src, srcW, srcH, 0, H / 2, W, H / 2);
+      const bg = (e.background ?? "blur") as BackgroundId;
+      if (bg === "blur") drawBlurred(ctx, scene, src, srcW, srcH, 0, H / 2, W, H / 2);
+      else drawBackground(ctx, bg, 0, H / 2, W, H / 2, tOut);
       ctx.fillStyle = "rgba(255,255,255,0.9)";
       ctx.fillRect(0, H / 2 - 2, W, 4);
     } else {

@@ -14,6 +14,8 @@ import {
   SignOut,
   SquaresFour,
   Sun,
+  UserCircle,
+  UserSwitch,
   X,
 } from "@phosphor-icons/react";
 import { Logo, LogoMark } from "@/components/brand/Logo";
@@ -49,9 +51,13 @@ export function AppShell({ user, children }: { user: ShellUser; children: React.
   const pathname = usePathname();
   const { theme, toggle } = useTheme();
   const [moreOpen, setMoreOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const immersive = pathname.startsWith("/studio");
 
-  useEffect(() => setMoreOpen(false), [pathname]);
+  useEffect(() => {
+    setMoreOpen(false);
+    setMenuOpen(false);
+  }, [pathname]);
 
   const items = NAV.map((s) => ({ ...s, items: s.items.filter((i) => !i.roles || i.roles.includes(user.role)) }));
 
@@ -137,12 +143,35 @@ export function AppShell({ user, children }: { user: ShellUser; children: React.
 
           <div className="space-y-3 border-t border-line p-4">
             <UsageCard />
-            <div className="flex items-center gap-3 rounded-2xl p-1.5">
-              <Avatar name={user.name} src={user.avatar} size={38} />
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-sm font-semibold text-ink">{user.name}</p>
-                <p className="truncate text-xs text-ink-4">{user.role === "demo" ? "Conta de demonstração" : user.email}</p>
-              </div>
+            <div className="relative flex items-center gap-3 rounded-2xl p-1.5">
+              <button type="button" onClick={() => setMenuOpen((o) => !o)} className="flex min-w-0 flex-1 items-center gap-3 rounded-xl text-left" aria-expanded={menuOpen} aria-label="Menu da conta">
+                <Avatar name={user.name} src={user.avatar} size={38} />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-sm font-semibold text-ink">{user.name}</span>
+                  <span className="block truncate text-xs text-ink-4">{user.role === "demo" ? "Conta de demonstração" : user.email}</span>
+                </span>
+              </button>
+              <AnimatePresence>
+                {menuOpen && (
+                  <motion.div
+                    initial={{ opacity: 0, y: 8, scale: 0.97 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={{ opacity: 0, y: 6, scale: 0.97 }}
+                    transition={{ duration: 0.16 }}
+                    className="absolute bottom-[calc(100%+8px)] left-0 right-0 z-50 rounded-2xl border border-line-2 bg-surface-2 p-1.5 shadow-[var(--shadow-lg)]"
+                  >
+                    <Link href="/configuracoes" onClick={() => setMenuOpen(false)} className="flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm hover:bg-surface-3">
+                      <UserCircle className="size-4" /> Perfil e configurações
+                    </Link>
+                    <button type="button" onClick={logout} className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-sm hover:bg-surface-3">
+                      <UserSwitch className="size-4" /> Trocar de conta
+                    </button>
+                    <button type="button" onClick={logout} className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-sm text-danger hover:bg-surface-3">
+                      <SignOut className="size-4" /> Sair
+                    </button>
+                  </motion.div>
+                )}
+              </AnimatePresence>
               <button type="button" onClick={toggle} className="btn btn-soft btn-icon btn-sm" aria-label="Alternar tema">
                 {theme === "dark" ? <Sun className="size-4" /> : <Moon className="size-4" />}
               </button>

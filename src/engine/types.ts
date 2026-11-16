@@ -21,6 +21,7 @@ export type ClipEdits = {
   hookTitle: string;
   showHookTitle: boolean;
   layout: Layout;
+  background?: string; // split layout: bottom half
   reframe: "auto" | "center" | "manual";
   manualX: number; // 0..1 crop center when manual
   zoomPunch: boolean;

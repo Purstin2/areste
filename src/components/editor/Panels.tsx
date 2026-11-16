@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowCounterClockwise, Pause, Play, Sparkle } from "@phosphor-icons/react";
+import { BACKGROUNDS } from "@/engine/backgrounds";
 import { styleById } from "@/engine/captions";
 import type { Scene } from "@/engine/compose";
 import { musicPreviewUrl, TRACKS } from "@/engine/music";
@@ -169,8 +170,25 @@ export function FramePanel({ edits, set, hasFaces }: { edits: ClipEdits; set: Se
             { id: "blur", label: "Desfocado" },
             { id: "split", label: "Dividido" },
           ]}
-          onChange={(v) => set({ layout: v })}
+          onChange={(v) => set({ layout: v, captionY: v === "split" ? 0.5 : edits.captionY === 0.5 ? 0.68 : edits.captionY })}
         />
+        {edits.layout === "split" && (
+          <div className="mt-3">
+            <p className="mb-2 text-xs font-semibold text-ink-3">Fundo da metade de baixo · livre de direitos</p>
+            <div className="grid grid-cols-2 gap-1.5">
+              {BACKGROUNDS.map((b) => (
+                <button
+                  key={b.id}
+                  type="button"
+                  onClick={() => set({ background: b.id })}
+                  className={cn("rounded-xl border px-3 py-2 text-left text-[13px] font-medium transition-colors", (edits.background ?? "blur") === b.id ? "border-accent bg-accent-soft" : "border-line hover:border-line-3")}
+                >
+                  {b.name}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
       </Section>
       <Section title="Enquadramento" hint={hasFaces ? "Rosto detectado — a câmera segue você" : "Nenhum rosto detectado neste trecho"}>
         <Segmented
