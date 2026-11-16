@@ -8,6 +8,7 @@ import {
   Broom,
   CheckCircle,
   ClosedCaptioning,
+  FilmStrip,
   FileVideo,
   Link as LinkIcon,
   MagicWand,
@@ -30,6 +31,7 @@ const ROTATING = ["10 cortes virais", "uma semana de posts", "legendas karaokê"
 
 const RECIPES = [
   { id: "viral", label: "Cortes virais", icon: Scissors, hint: "acha os melhores ganchos" },
+  { id: "whole", label: "Corte completo", icon: FilmStrip, hint: "o vídeo inteiro em cortes seguidos" },
   { id: "clean", label: "Limpar gravação", icon: Broom, hint: "tira silêncios, vícios e takes" },
   { id: "captions", label: "Só legendas", icon: ClosedCaptioning, hint: "o vídeo inteiro legendado" },
   { id: "chapters", label: "Capítulos YouTube", icon: YoutubeLogo, hint: "trechos longos na horizontal" },
@@ -93,6 +95,8 @@ export function CreateView({ transcription, provider, ai = false }: { transcript
   function applyRecipe(id: RecipeId) {
     setRecipe(id);
     setSettings((s) => {
+      if (id === "whole") return { ...s, wholeVideo: true, clipLength: "medium", maxClips: 99 };
+      s = { ...s, wholeVideo: false };
       if (id === "clean") return { ...s, clipLength: "xl", maxClips: 3, removeSilence: true, removeFillers: true, removeRetakes: true };
       if (id === "captions") return { ...s, clipLength: "xl", maxClips: 1 };
       if (id === "chapters") return { ...s, format: "16:9", clipLength: "xl", maxClips: 6, faceTracking: false };
@@ -369,9 +373,11 @@ export function CreateView({ transcription, provider, ai = false }: { transcript
                     </div>
                   </Field>
 
-                  <Field label={`Quantidade máxima: ${settings.maxClips} cortes`}>
-                    <input type="range" min={1} max={20} value={settings.maxClips} onChange={(e) => set("maxClips", Number(e.target.value))} className="range" />
-                  </Field>
+                  {!settings.wholeVideo && (
+                    <Field label={`Quantidade máxima: ${settings.maxClips} cortes`}>
+                      <input type="range" min={1} max={20} value={settings.maxClips} onChange={(e) => set("maxClips", Number(e.target.value))} className="range" />
+                    </Field>
+                  )}
 
                   <div className="mt-auto space-y-2 border-t border-line pt-5">
                     <button type="button" onClick={start} className="btn btn-primary btn-lg w-full">

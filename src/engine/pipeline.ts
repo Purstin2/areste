@@ -2,7 +2,7 @@
 
 import { detectFillers, detectRetakes, detectSilences, energyProfile, sentences } from "./analysis";
 import { trackFaces } from "./face";
-import { findClips, findClipsBySilence } from "./hooks";
+import { findClips, findClipsBySilence, splitWholeVideo } from "./hooks";
 import { extractAudio, poster, probe } from "./media";
 import { persistStorage, saveFile, saveProject } from "./store";
 import { transcribeLocally } from "./localTranscribe";
@@ -97,12 +97,14 @@ export async function processVideo(file: File, settings: ProjectSettings, onProg
     onProgress({ stage: "hooks", progress: 0.3 });
     project.fillers = detectFillers(project.words);
     project.retakes = settings.removeRetakes ? detectRetakes(sentences(project.words)) : [];
-    const candidates = project.words.length
+    const candidates = settings.wholeVideo && project.words.length
+      ? splitWholeVideo({ words: project.words, energy, length: settings.clipLength })
+      : project.words.length
       ? findClips({ words: project.words, energy, duration: info.duration, length: settings.clipLength, maxClips: settings.maxClips, keywords: settings.keywords })
       : findClipsBySilence({ duration: info.duration, silences, energy, length: settings.clipLength, maxClips: settings.maxClips });
 
     // optional: Claude re-ranks using the transcript (text only)
-    if (settings.useAI && project.words.length) {
+    if (settings.useAI && project.words.length && !settings.wholeVideo) {
       onProgress({ stage: "hooks", progress: 0.6, detail: "IA refinando os cortes" });
       const refined = await refineWithAI(project.words, settings).catch(() => null);
       if (refined?.length) candidates.splice(0, candidates.length, ...refined);

@@ -170,4 +170,28 @@ export function findClipsBySilence(opts: { duration: number; silences: Range[]; 
   return out.sort((a, b) => b.score - a.score);
 }
 
+/** "Corte completo": the whole video, in consecutive clips that start and end on sentences. */
+export function splitWholeVideo(opts: { words: Word[]; energy: number[]; length: ClipLength }): Candidate[] {
+  const preset = LENGTH_PRESETS[opts.length];
+  const sents = sentences(opts.words);
+  const out: Candidate[] = [];
+  let i = 0;
+  while (i < sents.length) {
+    let j = i;
+    while (j + 1 < sents.length && sents[j + 1].e - sents[i].s <= preset.max && (sents[j].e - sents[i].s < preset.ideal || !/[.!?…]["”]?$/.test(sents[j].text.trim()))) j++;
+    const first = sents[i];
+    const c = classify(first.text);
+    out.push({
+      start: Math.max(0, first.s - 0.08),
+      end: sents[j].e + 0.12,
+      title: titleFrom(first.text),
+      hook: c.hook,
+      score: Math.round(60 + Math.min(39, c.score * 12)),
+      reasons: c.reasons.length ? c.reasons.slice(0, 3) : ["parte do vídeo completo"],
+    });
+    i = j + 1;
+  }
+  return out;
+}
+
 export { sentences, type Sentence };

@@ -64,6 +64,7 @@ export type ProjectSettings = {
   keywords: string;
   maxClips: number;
   useAI?: boolean;
+  wholeVideo?: boolean;
 };
 
 export type Project = {
