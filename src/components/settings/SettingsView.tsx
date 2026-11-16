@@ -188,7 +188,7 @@ export function SettingsView({ user, status, webhookUrl, store }: Props) {
                     ["Banco de dados", status.database, status.database ? "Postgres (Neon)" : `local (${store})`],
                     ["Login com Google", status.google, "Google Identity"],
                     ["Webhook Cakto", status.cakto, "segredo configurado"],
-                    ["Transcrição", status.transcription, status.transcriptionProvider ?? "Groq Whisper"],
+                    ["Transcrição", true, status.transcriptionProvider ?? "no aparelho (Whisper local)"],
                     ["IA para títulos e ganchos", status.claude, "Claude"],
                     ["YouTube (dados públicos)", status.youtube, "YouTube Data API"],
                     ["Armazenamento na nuvem", status.r2, "Cloudflare R2"],
