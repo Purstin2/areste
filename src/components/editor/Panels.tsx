@@ -225,17 +225,42 @@ function variations(clip: Clip, project: Project) {
   return [...out].slice(0, 5);
 }
 
-export function HookPanel({ project, clip, set }: { project: Project; clip: Clip; set: SetEdits }) {
+export function HookPanel({ project, clip, set, aiEnabled = false }: { project: Project; clip: Clip; set: SetEdits; aiEnabled?: boolean }) {
   const e = clip.edits;
-  const ideas = useMemo(() => variations(clip, project), [clip, project]);
+  const [aiTitles, setAiTitles] = useState<string[]>([]);
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const ideas = useMemo(() => [...aiTitles, ...variations(clip, project)].filter((t, i, a) => a.indexOf(t) === i).slice(0, 8), [clip, project, aiTitles]);
+
+  async function generate() {
+    setAiLoading(true);
+    setAiError(null);
+    const text = project.words
+      .filter((w) => w.s >= clip.start + e.trimStart && w.e <= clip.end + e.trimEnd)
+      .map((w) => w.w)
+      .join(" ");
+    const r = await fetch("/api/ai/copy", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ title: clip.title, text }) });
+    const data = (await r.json().catch(() => ({}))) as { titles?: string[]; error?: string };
+    setAiLoading(false);
+    if (!r.ok || !data.titles) return setAiError(data.error ?? "A IA não respondeu.");
+    setAiTitles(data.titles);
+  }
   return (
     <>
       <Section title="Gancho na tela" hint="Título grande nos 3 primeiros segundos — o que para o scroll">
         <Toggle on={e.showHookTitle} onChange={(v) => set({ showHookTitle: v })} label="Mostrar gancho" />
         <textarea value={e.hookTitle} onChange={(ev) => set({ hookTitle: ev.target.value })} rows={3} className="input mt-2 h-auto resize-none py-2.5 text-sm" />
-        <p className="mb-2 mt-4 flex items-center gap-1.5 text-xs font-semibold text-ink-3">
-          <Sparkle weight="fill" className="size-3.5 text-butter" /> Variações para testar
-        </p>
+        <div className="mb-2 mt-4 flex items-center justify-between gap-2">
+          <p className="flex items-center gap-1.5 text-xs font-semibold text-ink-3">
+            <Sparkle weight="fill" className="size-3.5 text-butter" /> Variações para testar
+          </p>
+          {aiEnabled && (
+            <button type="button" onClick={generate} disabled={aiLoading} className="btn btn-soft btn-sm h-7 px-2.5 text-xs">
+              {aiLoading ? "Gerando…" : "Gerar com IA"}
+            </button>
+          )}
+        </div>
+        {aiError && <p className="mb-2 text-xs text-danger">{aiError}</p>}
         <div className="space-y-1.5">
           {ideas.map((t) => (
             <button

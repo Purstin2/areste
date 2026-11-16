@@ -56,14 +56,14 @@ const DEFAULTS: ProjectSettings = {
   maxClips: 10,
 };
 
-export function CreateView({ transcription, provider }: { transcription: boolean; provider: string | null }) {
+export function CreateView({ transcription, provider, ai = false }: { transcription: boolean; provider: string | null; ai?: boolean }) {
   const router = useRouter();
   const [file, setFile] = useState<File | null>(null);
   const [url, setUrl] = useState<string | null>(null);
   const [duration, setDuration] = useState<number | null>(null);
   const [dragging, setDragging] = useState(false);
   const [recipe, setRecipe] = useState<RecipeId>("viral");
-  const [settings, setSettings] = useState<ProjectSettings>(DEFAULTS);
+  const [settings, setSettings] = useState<ProjectSettings>({ ...DEFAULTS, useAI: ai });
   const [progress, setProgress] = useState<Record<StageKey, Progress> | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [rot, setRot] = useState(0);
@@ -353,6 +353,7 @@ export function CreateView({ transcription, provider }: { transcription: boolean
                       <Toggle on={settings.removeSilence} onChange={(v) => set("removeSilence", v)} icon={<Scissors className="size-4" />} label="Cortar silêncios" hint="cortes dinâmicos (jump cut)" />
                       <Toggle on={settings.removeFillers} onChange={(v) => set("removeFillers", v)} icon={<Broom className="size-4" />} label="Remover vícios" hint={`"né", "ééé", "hum"`} />
                       <Toggle on={settings.removeRetakes} onChange={(v) => set("removeRetakes", v)} icon={<MagicWand className="size-4" />} label="Remover takes repetidos" hint="mantém só a última tentativa" />
+                      {ai && <Toggle on={!!settings.useAI} onChange={(v) => set("useAI", v)} icon={<Sparkle className="size-4" />} label="IA refina os cortes" hint="Claude lê a transcrição e escreve os títulos" />}
                     </div>
                   </Field>
 

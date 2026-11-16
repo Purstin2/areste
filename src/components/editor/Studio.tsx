@@ -113,6 +113,13 @@ function StudioInner({
   const [muted, setMuted] = useState(false);
   const [exportOpen, setExportOpen] = useState(search.get("exportar") === "1");
   const [saved, setSaved] = useState(true);
+  const [aiEnabled, setAiEnabled] = useState(false);
+  useEffect(() => {
+    fetch("/api/config")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((c: { claude?: boolean } | null) => setAiEnabled(!!c?.claude))
+      .catch(() => {});
+  }, []);
   const undo = useRef<ClipEdits[]>([]);
   const redo = useRef<ClipEdits[]>([]);
   const [, force] = useState(0);
@@ -258,7 +265,7 @@ function StudioInner({
       {tab === "style" && <StylePanel edits={clip.edits} set={set} />}
       {tab === "captions" && <CaptionsPanel project={project} clip={clip} scene={scene} set={set} onSeekSource={seekSource} />}
       {tab === "frame" && <FramePanel edits={clip.edits} set={set} hasFaces={project.faces.some((f) => f.t >= clip.start && f.t <= clip.end)} />}
-      {tab === "hook" && <HookPanel project={project} clip={clip} set={set} />}
+      {tab === "hook" && <HookPanel project={project} clip={clip} set={set} aiEnabled={aiEnabled} />}
       {tab === "audio" && <AudioPanel clip={clip} set={set} duration={duration} />}
       {tab === "trim" && <TrimPanel clip={clip} set={set} />}
     </>

@@ -1,36 +1,67 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Clipo
 
-## Getting Started
+**Seu vídeo bruto vira cortes que viralizam.** O Clipo encontra os melhores ganchos de um vídeo longo, corta, legenda (karaokê), enquadra no rosto e mede o que funciona em cada rede social.
 
-First, run the development server:
+Produção: https://clipo-delta.vercel.app
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+## O que o sistema faz
+
+| Área | Recursos |
+|---|---|
+| Acesso | Login com Google (Google Identity) ou com o e-mail da compra; acesso liberado/bloqueado automaticamente pelos webhooks da Cakto (aprovado, renovado, atraso com carência, cancelado, reembolso, chargeback) |
+| Motor de cortes | Extração de áudio, mapa de energia da voz, silêncios, transcrição palavra a palavra, vícios de linguagem, takes repetidos, buscador de ganchos em PT-BR, rastreamento de rosto |
+| Studio (edição) | Linha do tempo por trilhas (vídeo, legendas, gráficos, áudio), alças de corte, 10 estilos de legenda, gancho na tela, CTA, zoom dinâmico, layouts (preencher, desfocado, dividido com fundos animados), músicas sintetizadas, áreas seguras, simulação da interface do TikTok/Reels |
+| Exportação | MP4 (H.264 + AAC) gerado no navegador, 720p ou 1080p, com compartilhamento nativo no celular |
+| Crescimento | Dashboard por rede, cortes que mais renderam (vs. a mediana do criador), laboratório de ganchos, mapa de melhor horário, testes A/B, agenda de publicação |
+| Conta | Perfil (nome, foto, e-mail), brand kit, integrações, notificações, planos, painel admin com log de webhooks e simulador de eventos |
+
+## Arquitetura
+
+```
+Navegador (cliente)                         Servidor (Vercel / Next.js 16)
+───────────────────────────────────────     ─────────────────────────────────
+mediabunny (WebCodecs) → áudio 16 kHz       /api/auth/*      sessão JWT (cookie httpOnly)
+análise de energia e silêncios              /api/webhooks/cakto → membros (Postgres/Neon)
+Whisper no navegador (Web Worker) ──┐       /api/transcribe  → Groq/OpenAI Whisper (opcional)
+                                     └────→ /api/ai/*        → Claude (opcional)
+buscador de ganchos (heurística PT-BR)      /api/youtube     → YouTube Data API (dados públicos)
+MediaPipe (rosto) só nos trechos            /api/admin/*     → membros e logs
+compositor canvas → prévia = exportação
+IndexedDB: projetos e vídeos ficam no aparelho
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Decisões principais:
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+- **Processamento no aparelho do usuário.** O vídeo nunca sobe para o servidor: o custo de infraestrutura por cliente fica perto de zero e a privacidade é total.
+- **IA opcional e barata.** O motor gratuito (padrões de gancho em PT-BR + energia da voz + frase completa) sempre roda. Com chave do Claude, a IA só lê o texto da transcrição para refinar os cortes e escrever títulos.
+- **Um único compositor.** A mesma função desenha a prévia ao vivo e cada quadro do arquivo exportado, então o que se vê é o que se exporta.
+- **Tudo funciona sem chaves.** Sem Groq, a transcrição roda com Whisper no navegador; sem redes conectadas, o dashboard mostra dados de demonstração.
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+## Rodando localmente
 
-## Learn More
+```bash
+npm install
+npm run dev
+```
 
-To learn more about Next.js, take a look at the following resources:
+Crie `.env.local` com pelo menos `AUTH_SECRET` e `NEXT_PUBLIC_DEMO_MODE=1`.
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+### Variáveis de ambiente
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+| Variável | Para quê | Obrigatória |
+|---|---|---|
+| `AUTH_SECRET` | assinar a sessão | sim |
+| `NEXT_PUBLIC_DEMO_MODE` | botão “conta de demonstração” no login | não |
+| `DATABASE_URL` | Postgres (Neon) para membros e logs | em produção |
+| `ADMIN_EMAILS` | e-mails com acesso ao painel admin | não |
+| `CAKTO_WEBHOOK_SECRET` | validar o webhook da Cakto | em produção |
+| `NEXT_PUBLIC_CAKTO_CHECKOUT_URL` | botão “Assinar” | não |
+| `NEXT_PUBLIC_GOOGLE_CLIENT_ID` | login com Google | não |
+| `GROQ_API_KEY` ou `OPENAI_API_KEY` | transcrição rápida no servidor | não |
+| `ANTHROPIC_API_KEY`, `CLAUDE_MODEL` | refinamento de cortes e títulos | não |
+| `YOUTUBE_API_KEY` | métricas públicas do YouTube | não |
+| `NEXT_PUBLIC_SUPPORT_WHATSAPP` | botão de suporte | não |
 
-## Deploy on Vercel
+### Webhook da Cakto
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+Na Cakto, cadastre `https://SEU_DOMINIO/api/webhooks/cakto` com os eventos de compra aprovada, reembolso, chargeback e assinatura (criada, renovada, cancelada). O painel `/admin` mostra cada evento recebido e permite simular compras.

@@ -7,7 +7,8 @@ import { extractAudio, poster, probe } from "./media";
 import { persistStorage, saveFile, saveProject } from "./store";
 import { transcribeLocally } from "./localTranscribe";
 import { transcribe, TranscriptionUnavailable } from "./transcribe";
-import { defaultEdits, type Project, type ProjectSettings } from "./types";
+import { defaultEdits, LENGTH_PRESETS, type Project, type ProjectSettings } from "./types";
+import type { HookType } from "@/lib/social";
 
 export type StageKey = "read" | "audio" | "silence" | "transcribe" | "hooks" | "faces" | "done";
 
@@ -100,6 +101,13 @@ export async function processVideo(file: File, settings: ProjectSettings, onProg
       ? findClips({ words: project.words, energy, duration: info.duration, length: settings.clipLength, maxClips: settings.maxClips, keywords: settings.keywords })
       : findClipsBySilence({ duration: info.duration, silences, energy, length: settings.clipLength, maxClips: settings.maxClips });
 
+    // optional: Claude re-ranks using the transcript (text only)
+    if (settings.useAI && project.words.length) {
+      onProgress({ stage: "hooks", progress: 0.6, detail: "IA refinando os cortes" });
+      const refined = await refineWithAI(project.words, settings).catch(() => null);
+      if (refined?.length) candidates.splice(0, candidates.length, ...refined);
+    }
+
     project.clips = candidates.map((c, i) => ({
       id: `c${i + 1}`,
       start: c.start,
@@ -137,5 +145,41 @@ export async function processVideo(file: File, settings: ProjectSettings, onProg
     project.error = err instanceof Error ? err.message : String(err);
     await saveProject(project);
     throw err;
+  }
+}
+
+async function refineWithAI(words: Project["words"], settings: ProjectSettings) {
+  const sents = sentences(words);
+  const preset = LENGTH_PRESETS[settings.clipLength];
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 55_000);
+  try {
+    const r = await fetch("/api/ai/clips", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      signal: ctrl.signal,
+      body: JSON.stringify({
+        sentences: sents.map((s, i) => ({ i, s: s.s, e: s.e, text: s.text })),
+        minSec: preset.min,
+        maxSec: preset.max,
+        maxClips: settings.maxClips,
+        keywords: settings.keywords,
+      }),
+    });
+    if (!r.ok) return null;
+    const data = (await r.json()) as { clips: { start_sentence: number; end_sentence: number; title: string; hook_type: HookType; score: number; reasons: string[] }[] };
+    return data.clips
+      .filter((c) => sents[c.start_sentence] && sents[c.end_sentence] && c.end_sentence >= c.start_sentence)
+      .map((c) => ({
+        start: Math.max(0, sents[c.start_sentence].s - 0.08),
+        end: sents[c.end_sentence].e + 0.12,
+        title: c.title.slice(0, 80),
+        hook: c.hook_type,
+        score: Math.max(0, Math.min(99, Math.round(c.score))),
+        reasons: [...c.reasons.slice(0, 3), "escolhido pela IA"],
+      }))
+      .filter((c) => c.end - c.start >= 6);
+  } finally {
+    clearTimeout(timer);
   }
 }

@@ -63,6 +63,7 @@ export type ProjectSettings = {
   removeRetakes: boolean;
   keywords: string;
   maxClips: number;
+  useAI?: boolean;
 };
 
 export type Project = {
