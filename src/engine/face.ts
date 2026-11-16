@@ -105,3 +105,43 @@ export function cropPath(faces: FaceSample[]) {
     return a.x + (b.x - a.x) * e;
   };
 }
+
+/** Vertical position of the face (0 = top), smoothed like the horizontal path. */
+export function faceYPath(faces: FaceSample[]) {
+  const pts = [...faces].sort((a, b) => a.t - b.t);
+  if (!pts.length) return (_t: number) => 0.4;
+  const med = pts.map((p, i) => {
+    const win = pts.slice(Math.max(0, i - 3), i + 4).map((q) => q.y).sort((a, b) => a - b);
+    return { t: p.t, y: win[Math.floor(win.length / 2)] };
+  });
+  return (t: number) => {
+    let lo = 0;
+    let hi = med.length - 1;
+    if (t <= med[0].t) return med[0].y;
+    if (t >= med[hi].t) return med[hi].y;
+    while (hi - lo > 1) {
+      const mid = (lo + hi) >> 1;
+      if (med[mid].t <= t) lo = mid;
+      else hi = mid;
+    }
+    const k = (t - med[lo].t) / Math.max(1e-3, med[hi].t - med[lo].t);
+    return med[lo].y + (med[hi].y - med[lo].y) * k;
+  };
+}
+
+/** Face height (fraction of the frame) near t, or null when no face was seen. */
+export function faceSizePath(faces: FaceSample[]) {
+  const pts = [...faces].sort((a, b) => a.t - b.t);
+  return (t: number): number | null => {
+    if (!pts.length) return null;
+    let lo = 0;
+    let hi = pts.length - 1;
+    while (hi - lo > 1) {
+      const mid = (lo + hi) >> 1;
+      if (pts[mid].t <= t) lo = mid;
+      else hi = mid;
+    }
+    const best = Math.abs(pts[lo].t - t) < Math.abs(pts[hi].t - t) ? pts[lo] : pts[hi];
+    return Math.abs(best.t - t) < 0.8 ? best.h : null;
+  };
+}

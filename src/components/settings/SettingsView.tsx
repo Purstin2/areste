@@ -171,6 +171,7 @@ export function SettingsView({ user, status, webhookUrl, store }: Props) {
                     ["YouTube (dados públicos)", status.youtube, "YouTube Data API"],
                     ["Armazenamento na nuvem", status.storage, "Vercel Blob"],
                     ["Conexão e publicação nas redes", status.social, "Zernio (OAuth oficial de cada rede)"],
+                    ["Narração e trilhas com IA", status.voice, "ElevenLabs"],
                     ["E-mails", status.email, "Resend"],
                   ].map(([label, on, detail]) => (
                     <li key={label as string} className="flex items-center gap-3 py-3 text-sm">

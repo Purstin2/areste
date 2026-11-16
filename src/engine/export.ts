@@ -17,7 +17,7 @@ import { buildScene, drawFrame, ensureFonts, outputSize } from "./compose";
 import { cropPath } from "./face";
 import { openInput } from "./media";
 import { renderMusic } from "./music";
-import { mixSfx } from "./sfx";
+import { mixCues } from "./sfx";
 import type { Clip, Project } from "./types";
 
 export type ExportQuality = "720" | "1080";
@@ -136,9 +136,29 @@ export async function exportClip(opts: {
         }
       }
 
+      // AI narration of the hook: plays over the first seconds, the speech dips under it
+      const voice = clip.edits.voice;
+      let voiceEnd = 0;
+      if (voice?.url) {
+        try {
+          const r = await fetch(voice.url);
+          const vctx = new OfflineAudioContext(1, Math.max(1, Math.ceil(rate * 0.1)), rate);
+          const vb = await vctx.decodeAudioData(await r.arrayBuffer());
+          const v = vb.getChannelData(0);
+          voiceEnd = Math.min(total, v.length);
+          for (let i = 0; i < voiceEnd; i++) {
+            const duck = 0.25;
+            L[i] = L[i] * duck + v[i] * (voice.volume ?? 1);
+            R[i] = R[i] * duck + v[i] * (voice.volume ?? 1);
+          }
+        } catch (err) {
+          console.warn("narration not mixed", err);
+        }
+      }
+
       const music = clip.edits.music;
-      if (music.track) {
-        const mb = await renderMusic(music.track, timeline.duration, rate);
+      if (music.track || music.url) {
+        const mb = await renderMusic(music.track ?? "", timeline.duration, rate, music.url);
         const m0 = mb.getChannelData(0);
         const m1 = mb.numberOfChannels > 1 ? mb.getChannelData(1) : m0;
         // ducking: music dips under speech
@@ -155,7 +175,8 @@ export async function exportClip(opts: {
         let env = music.volume;
         for (let i = 0; i < total; i++) {
           if (i % 480 === 0) {
-            const target = speech[Math.floor((i / rate) * 10)] ? music.volume * 0.35 : music.volume;
+            const talking = speech[Math.floor((i / rate) * 10)] || i < voiceEnd;
+            const target = talking ? music.volume * 0.35 : music.volume;
             env += (target - env) * 0.15;
           }
           L[i] += (m0[i] ?? 0) * env;
@@ -163,7 +184,7 @@ export async function exportClip(opts: {
         }
       }
 
-      if (clip.edits.sfx !== "off") await mixSfx(L, R, rate, clip.edits.sfx, scene.sfx);
+      await mixCues(L, R, rate, scene.cues);
       // soft limiter so effects + music never clip
       for (let i = 0; i < total; i++) {
         if (L[i] > 1 || L[i] < -1) L[i] = Math.tanh(L[i]);

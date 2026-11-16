@@ -164,7 +164,7 @@ export function Timeline({
     drag.current = null;
   };
 
-  const music = TRACKS.find((m) => m.id === clip.edits.music.track);
+  const music = clip.edits.music.url ? { name: clip.edits.music.label ?? "Trilha da IA" } : TRACKS.find((m) => m.id === clip.edits.music.track);
   const ov = overlayTimes(scene?.timeline.duration ?? e0 - s0);
   const hookEnd = scene ? scene.timeline.toSource(ov.hookEnd) : s0;
   const ctaStart = scene && ov.ctaStart !== null ? scene.timeline.toSource(ov.ctaStart) : null;
@@ -272,6 +272,38 @@ export function Timeline({
                         </div>
                       );
                     })}
+
+                  {r.key === "video" &&
+                    scene?.plan?.shots.map((sh, j) => {
+                      const a = scene.timeline.toSource(sh.t0 + 0.001);
+                      const b = scene.timeline.toSource(Math.max(sh.t0 + 0.002, sh.t1 - 0.001));
+                      const w = x(b) - x(a);
+                      const label = { wide: "A", medium: "M", close: "C", xclose: "XC", left: "E", right: "D" }[sh.angle];
+                      return (
+                        <div key={`sh${j}`} className="pointer-events-none absolute top-0 h-full" style={{ left: x(a), width: Math.max(1, w) }} title={`câmera ${label}`}>
+                          {j > 0 && <span className={cn("absolute inset-y-0 left-0 w-px", sh.punch ? "bg-butter" : "bg-white/40")} />}
+                          {w > 18 && <span className="absolute left-1 top-0.5 font-mono text-[9px] font-semibold text-white/70">{label}</span>}
+                        </div>
+                      );
+                    })}
+
+                  {r.key === "graphics" &&
+                    scene?.plan?.overlays
+                      .filter((o) => o.kind !== "flash")
+                      .map((o, j) => {
+                        const a = scene.timeline.toSource(o.t0 + 0.001);
+                        const b = scene.timeline.toSource(o.t1);
+                        return (
+                          <div
+                            key={`ov${j}`}
+                            className={cn("absolute bottom-1 h-3 overflow-hidden rounded-[4px] px-1 text-[8px] font-bold leading-3", o.kind === "emphasis" ? "bg-accent/85 text-accent-ink" : "bg-butter/85 text-[#120d07]")}
+                            style={{ left: x(a), width: Math.max(10, x(b) - x(a)) }}
+                            title={o.kind === "emphasis" ? o.lines.map((l) => l.text).join(" ") : o.kind === "badge" ? `#${o.text}` : o.kind === "emoji" ? o.char : ""}
+                          >
+                            {o.kind === "emphasis" ? "FRASE" : o.kind === "badge" ? `#${o.text}` : o.kind === "emoji" ? o.char : ""}
+                          </div>
+                        );
+                      })}
 
                   {r.key === "captions" &&
                     scene?.pages.map((p, j) => (

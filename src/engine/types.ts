@@ -11,7 +11,8 @@ export type ZoomMode = "off" | "punch" | "emphasis" | "push" | "mix";
 export type Transition = "none" | "flash" | "zoom" | "whip" | "glitch" | "fade";
 export type SfxPack = "off" | "suave" | "viral" | "gamer";
 export type FilterId = "natural" | "vibrante" | "quente" | "frio" | "cinema" | "pb" | "retro" | "drama";
-export type HookStyle = "card" | "banner" | "sticker" | "neon" | "minimal";
+export type HookStyle = "card" | "banner" | "sticker" | "neon" | "minimal" | "label" | "headline";
+export type Pace = "calmo" | "dinamico" | "frenetico";
 
 export type ClipStatus = "pending" | "approved" | "rejected" | "exported" | "scheduled" | "published";
 
@@ -43,8 +44,15 @@ export type ClipEdits = {
   background?: string; // split layout: bottom half
   reframe: "auto" | "center" | "manual";
   manualX: number; // 0..1 crop center when manual
-  zoomMode: ZoomMode;
+  zoomMode: ZoomMode; // used when the virtual camera is off
   zoomStrength: number; // 0..1
+  multicam: boolean; // one camera becomes several framings, cut on the speech
+  pace: Pace;
+  emphasisCards: boolean; // big kinetic phrases on the strongest words
+  stickers: boolean; // emojis and list numbers that pop on screen
+  beatSync: boolean; // snap cuts to the music beat
+  seed: number; // variation of the edit
+  voice: { url: string; text: string; voiceId: string; duration: number; volume: number } | null; // AI narration of the hook
   transition: Transition;
   sfx: SfxPack;
   filter: FilterId;
@@ -54,7 +62,7 @@ export type ClipEdits = {
   minSilence: number; // seconds
   progressBar: boolean;
   cta: { enabled: boolean; text: string; style: "pill" | "card" | "arrow" };
-  music: { track: string | null; volume: number; duck: boolean };
+  music: { track: string | null; volume: number; duck: boolean; url?: string; label?: string; bpm?: number };
   wordEdits: Record<number, string>;
   hiddenWords: number[];
   trimStart: number; // seconds, offsets relative to clip.start/end

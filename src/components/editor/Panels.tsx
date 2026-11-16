@@ -1,14 +1,15 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowCounterClockwise, Check, Pause, Play, Scissors, Sparkle, SpeakerHigh, Trash } from "@phosphor-icons/react";
+import { ArrowCounterClockwise, ArrowsClockwise, Check, Microphone, Pause, Play, Scissors, Sparkle, SpeakerHigh, Trash, WaveSine } from "@phosphor-icons/react";
 import { BACKGROUNDS } from "@/engine/backgrounds";
 import { styleById } from "@/engine/captions";
 import { FILTERS, type Scene } from "@/engine/compose";
 import { musicPreviewUrl, TRACKS } from "@/engine/music";
 import { applyPreset, EDIT_PRESETS } from "@/engine/presets";
 import { previewPack } from "@/engine/sfx";
-import type { Clip, ClipEdits, FilterId, Format, HookStyle, Project, SfxPack, Transition, ZoomMode } from "@/engine/types";
+import { changesPerMinute, type EditPlan } from "@/engine/director";
+import type { Clip, ClipEdits, FilterId, Format, HookStyle, Pace, Project, SfxPack, Transition, ZoomMode } from "@/engine/types";
 import { cn, fmt } from "@/lib/utils";
 import { CaptionStylePicker } from "./CaptionStylePicker";
 
@@ -110,8 +111,22 @@ const SFX: { id: SfxPack; label: string; hint: string }[] = [
   { id: "gamer", label: "Gamer", hint: "glitch e sons de arcade" },
 ];
 
-export function EditPanel({ edits, set }: { edits: ClipEdits; set: SetEdits }) {
+const PACES: { id: Pace; label: string; hint: string }[] = [
+  { id: "calmo", label: "Calmo", hint: "podcast, história" },
+  { id: "dinamico", label: "Dinâmico", hint: "o ritmo dos virais" },
+  { id: "frenetico", label: "Frenético", hint: "hype, games, humor" },
+];
+
+export function EditPanel({ edits, set, plan, duration }: { edits: ClipEdits; set: SetEdits; plan?: EditPlan | null; duration?: number }) {
   const zoom = ZOOMS.find((z) => z.id === edits.zoomMode);
+  const cpm = plan && duration ? changesPerMinute(plan, duration) : null;
+  const counts = plan
+    ? {
+        cards: plan.overlays.filter((o) => o.kind === "emphasis").length,
+        pops: plan.overlays.filter((o) => o.kind === "emoji" || o.kind === "badge").length,
+        sounds: plan.cues.length,
+      }
+    : null;
   return (
     <>
       <Section title="Receita de edição" hint="Um clique troca legenda, câmera, transição, som e cor juntos">
@@ -135,18 +150,42 @@ export function EditPanel({ edits, set }: { edits: ClipEdits; set: SetEdits }) {
         </div>
       </Section>
 
-      <Section title="Câmera" hint={zoom?.hint}>
-        <Segmented value={edits.zoomMode} options={ZOOMS} onChange={(v) => set({ zoomMode: v })} cols={5} />
-        {edits.zoomMode !== "off" && (
-          <Slider label="Intensidade" value={edits.zoomStrength} min={0} max={1} step={0.05} onChange={(v) => set({ zoomStrength: v })} format={(v) => `${Math.round(v * 100)}%`} />
+      <Section title="Direção de câmera" hint="Uma câmera vira várias: aberto, médio, close e close extremo, trocando no ritmo da fala">
+        <Toggle on={edits.multicam} onChange={(v) => set({ multicam: v })} label="Câmera virtual (vários ângulos)" hint="cortes secos entre enquadramentos, como os editores fazem" />
+        {edits.multicam ? (
+          <>
+            <div className="mt-2">
+              <Segmented value={edits.pace} options={PACES} onChange={(v) => set({ pace: v })} />
+              <p className="mt-1.5 text-[11px] text-ink-4">
+                {PACES.find((p) => p.id === edits.pace)?.hint}
+                {cpm !== null && ` · ${cpm} trocas de câmera por minuto (virais medem ~19)`}
+              </p>
+            </div>
+            <button type="button" onClick={() => set({ seed: Math.floor(Math.random() * 1e9) })} className="btn btn-soft btn-sm mt-3 w-full">
+              <ArrowsClockwise className="size-4" /> Gerar outra variação de cortes
+            </button>
+          </>
+        ) : (
+          <div className="mt-2">
+            <p className="mb-1.5 text-[11px] text-ink-4">{zoom?.hint}</p>
+            <Segmented value={edits.zoomMode} options={ZOOMS} onChange={(v) => set({ zoomMode: v })} cols={5} />
+            {edits.zoomMode !== "off" && (
+              <Slider label="Intensidade" value={edits.zoomStrength} min={0} max={1} step={0.05} onChange={(v) => set({ zoomStrength: v })} format={(v) => `${Math.round(v * 100)}%`} />
+            )}
+          </div>
         )}
       </Section>
 
-      <Section title="Transição nos cortes" hint="Aplicada em cada pausa removida">
+      <Section title="Elementos na tela" hint="Quebras de padrão que seguram a atenção">
+        <Toggle on={edits.emphasisCards} onChange={(v) => set({ emphasisCards: v })} label="Frases de impacto" hint={`a palavra mais forte em letras gigantes${counts ? ` · ${counts.cards} neste corte` : ""}`} />
+        <Toggle on={edits.stickers} onChange={(v) => set({ stickers: v })} label="Emojis e números" hint={`emoji ao lado do rosto, “#1, #2” nas listas${counts ? ` · ${counts.pops} neste corte` : ""}`} />
+      </Section>
+
+      <Section title="Transição nos cortes" hint={edits.multicam ? "Usada de vez em quando, nas viradas de frase — o resto é corte seco" : "Aplicada em cada pausa removida"}>
         <Segmented value={edits.transition} options={TRANSITIONS} onChange={(v) => set({ transition: v })} cols={3} />
       </Section>
 
-      <Section title="Efeitos sonoros" hint="Sintetizados pelo Clipo — sem direitos autorais">
+      <Section title="Efeitos sonoros" hint={`Sintetizados pelo Clipo — sem direitos autorais${counts && edits.sfx !== "off" ? ` · ${counts.sounds} sons neste corte` : ""}`}>
         <div className="grid grid-cols-2 gap-1.5">
           {SFX.map((s) => {
             const on = edits.sfx === s.id;
@@ -368,6 +407,8 @@ export function FramePanel({ edits, set, hasFaces, onFormatAll }: { edits: ClipE
 
 const CTA_PRESETS = ["Siga para mais dicas", "Comente “EU QUERO”", "Salve para não esquecer", "Link na bio", "Inscreva-se no canal", "Manda para um amigo"];
 const HOOK_STYLES: { id: HookStyle; label: string }[] = [
+  { id: "label", label: "Etiqueta" },
+  { id: "headline", label: "Manchete" },
   { id: "card", label: "Cartão" },
   { id: "banner", label: "Faixa" },
   { id: "sticker", label: "Adesivo" },
@@ -411,7 +452,7 @@ export function HookPanel({ project, clip, set, aiEnabled = false }: { project: 
         <Toggle on={e.showHookTitle} onChange={(v) => set({ showHookTitle: v })} label="Mostrar gancho" />
         <textarea value={e.hookTitle} onChange={(ev) => set({ hookTitle: ev.target.value })} rows={3} maxLength={110} className="input mt-2 h-auto resize-none py-2.5 text-sm" />
         <div className="mt-3">
-          <Segmented value={e.hookStyle} options={HOOK_STYLES} onChange={(v) => set({ hookStyle: v, showHookTitle: true })} />
+          <Segmented value={e.hookStyle} options={HOOK_STYLES} onChange={(v) => set({ hookStyle: v, showHookTitle: true })} cols={4} />
         </div>
         <div className="mb-2 mt-4 flex items-center justify-between gap-2">
           <p className="flex items-center gap-1.5 text-xs font-semibold text-ink-3">
@@ -437,6 +478,7 @@ export function HookPanel({ project, clip, set, aiEnabled = false }: { project: 
           ))}
         </div>
       </Section>
+      <NarrationSection clip={clip} set={set} />
       <Section title="Chamada para ação (CTA)" hint="Aparece nos últimos 3 segundos">
         <Toggle on={e.cta.enabled} onChange={(v) => set({ cta: { ...e.cta, enabled: v } })} label="Mostrar CTA" />
         <input value={e.cta.text} onChange={(ev) => set({ cta: { ...e.cta, text: ev.target.value } })} maxLength={40} className="input mt-2 text-sm" />
@@ -466,6 +508,15 @@ export function HookPanel({ project, clip, set, aiEnabled = false }: { project: 
 // ---------------------------------------------------------------- Áudio
 
 export function AudioPanel({ clip, set, duration }: { clip: Clip; set: SetEdits; duration: number }) {
+  return (
+    <>
+      <AudioPanelInner clip={clip} set={set} duration={duration} />
+      <AiMusicSection clip={clip} set={set} duration={duration} />
+    </>
+  );
+}
+
+function AudioPanelInner({ clip, set, duration }: { clip: Clip; set: SetEdits; duration: number }) {
   const e = clip.edits;
   const [previewing, setPreviewing] = useState<string | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -499,17 +550,17 @@ export function AudioPanel({ clip, set, duration }: { clip: Clip; set: SetEdits;
         <div className="space-y-1.5">
           <button
             type="button"
-            onClick={() => set({ music: { ...e.music, track: null } })}
-            className={cn("flex w-full items-center justify-between rounded-xl border px-3 py-2.5 text-sm", !e.music.track ? "border-accent bg-accent-soft" : "border-line hover:border-line-3")}
+            onClick={() => set({ music: { ...e.music, track: null, url: undefined, label: undefined } })}
+            className={cn("flex w-full items-center justify-between rounded-xl border px-3 py-2.5 text-sm", !e.music.track && !e.music.url ? "border-accent bg-accent-soft" : "border-line hover:border-line-3")}
           >
             Sem música
           </button>
           {TRACKS.map((t) => (
-            <div key={t.id} className={cn("flex items-center gap-2 rounded-xl border px-2 py-1.5", e.music.track === t.id ? "border-accent bg-accent-soft" : "border-line")}>
+            <div key={t.id} className={cn("flex items-center gap-2 rounded-xl border px-2 py-1.5", e.music.track === t.id && !e.music.url ? "border-accent bg-accent-soft" : "border-line")}>
               <button type="button" onClick={() => preview(t.id)} className="btn btn-soft btn-icon btn-sm shrink-0" aria-label={`Ouvir ${t.name}`}>
                 {previewing === t.id ? <Pause weight="fill" className="size-4" /> : <Play weight="fill" className="size-4" />}
               </button>
-              <button type="button" onClick={() => set({ music: { ...e.music, track: t.id } })} className="min-w-0 flex-1 text-left">
+              <button type="button" onClick={() => set({ music: { ...e.music, track: t.id, url: undefined, label: undefined } })} className="min-w-0 flex-1 text-left">
                 <span className="block text-sm font-semibold">{t.name}</span>
                 <span className="block text-[11px] text-ink-4">
                   {t.mood} · {t.bpm} bpm
@@ -518,10 +569,13 @@ export function AudioPanel({ clip, set, duration }: { clip: Clip; set: SetEdits;
             </div>
           ))}
         </div>
-        {e.music.track && (
+        {(e.music.track || e.music.url) && (
           <div className="mt-3">
             <Slider label="Volume da música" value={e.music.volume} min={0.02} max={0.6} step={0.01} onChange={(v) => set({ music: { ...e.music, volume: v } })} format={(v) => `${Math.round(v * 100)}%`} />
             <Toggle on={e.music.duck} onChange={(v) => set({ music: { ...e.music, duck: v } })} label="Abaixar quando você fala" />
+            {!e.music.url && e.multicam && (
+              <Toggle on={e.beatSync} onChange={(v) => set({ beatSync: v })} label="Cortar na batida da música" hint="as trocas de câmera caem no tempo do beat" />
+            )}
           </div>
         )}
         <p className="mt-3 text-[11px] text-ink-4">Corte final: {fmt.time(duration)}</p>
@@ -587,5 +641,125 @@ export function TrimPanel({ clip, set, onSplit, onSeekSource }: { clip: Clip; se
         {removed > 0 && <p className="mt-2 text-[11px] text-ink-4">{removed.toFixed(1)} s removidos à mão</p>}
       </Section>
     </>
+  );
+}
+
+// ---------------------------------------------------------------- IA de voz e música (ElevenLabs)
+
+type Voice = { id: string; name: string; description: string };
+
+function useAiAudio() {
+  const [state, setState] = useState<{ enabled: boolean; voices: Voice[] } | null>(null);
+  useEffect(() => {
+    fetch("/api/ai/voice")
+      .then((r) => r.json())
+      .then((j: { enabled?: boolean; voices?: Voice[] }) => setState({ enabled: !!j.enabled, voices: j.voices ?? [] }))
+      .catch(() => setState({ enabled: false, voices: [] }));
+  }, []);
+  return state;
+}
+
+function NarrationSection({ clip, set }: { clip: Clip; set: SetEdits }) {
+  const ai = useAiAudio();
+  const e = clip.edits;
+  const [voiceId, setVoiceId] = useState<string>(e.voice?.voiceId ?? "");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  useEffect(() => {
+    if (!voiceId && ai?.voices[0]) setVoiceId(ai.voices[0].id);
+  }, [ai, voiceId]);
+  useEffect(() => () => audioRef.current?.pause(), []);
+
+  async function generate() {
+    const text = e.hookTitle.trim();
+    if (!text) return setError("Escreva o gancho primeiro.");
+    setBusy(true);
+    setError(null);
+    const r = await fetch("/api/ai/voice", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text, voiceId }) }).catch(() => null);
+    const j = (await r?.json().catch(() => null)) as { url?: string; duration?: number; error?: string } | null;
+    setBusy(false);
+    if (!r?.ok || !j?.url) return setError(j?.error ?? "Não foi possível gerar a narração.");
+    set({ voice: { url: j.url, text, voiceId, duration: j.duration ?? 3, volume: 1 } });
+    audioRef.current?.pause();
+    audioRef.current = new Audio(j.url);
+    void audioRef.current.play().catch(() => {});
+  }
+
+  return (
+    <Section title="Narração do gancho com IA" hint="Uma voz lê o gancho nos primeiros segundos, por cima do vídeo">
+      {!ai ? (
+        <div className="skeleton h-10 rounded-xl" />
+      ) : !ai.enabled ? (
+        <p className="text-xs text-ink-3">Ative a ElevenLabs (chave da API) para gerar narrações. Fale com o administrador do Clipo.</p>
+      ) : (
+        <>
+          <select value={voiceId} onChange={(ev) => setVoiceId(ev.target.value)} className="input text-sm">
+            {ai.voices.map((v) => (
+              <option key={v.id} value={v.id}>
+                {v.name}
+                {v.description ? ` — ${v.description}` : ""}
+              </option>
+            ))}
+          </select>
+          <div className="mt-2 grid grid-cols-2 gap-2">
+            <button type="button" onClick={generate} disabled={busy} className="btn btn-soft btn-sm">
+              <Microphone className="size-4" /> {busy ? "Gerando…" : e.voice ? "Gerar de novo" : "Gerar narração"}
+            </button>
+            {e.voice && (
+              <button type="button" onClick={() => set({ voice: null })} className="btn btn-ghost btn-sm">
+                Remover
+              </button>
+            )}
+          </div>
+          {e.voice && (
+            <>
+              <p className="mt-2 text-[11px] text-ink-4">“{e.voice.text}” · {e.voice.duration.toFixed(1)} s · o áudio original abaixa enquanto a voz fala</p>
+              <Slider label="Volume da narração" value={e.voice.volume} min={0.3} max={1.5} step={0.05} onChange={(v) => set({ voice: { ...e.voice!, volume: v } })} format={(v) => `${Math.round(v * 100)}%`} />
+            </>
+          )}
+          {error && <p className="mt-2 text-xs text-danger">{error}</p>}
+        </>
+      )}
+    </Section>
+  );
+}
+
+const MOODS = ["trap energético para cortes rápidos", "lo-fi calmo para podcast", "cinematográfico emocionante", "pop animado e positivo", "suspense misterioso", "phonk agressivo"];
+
+function AiMusicSection({ clip, set, duration }: { clip: Clip; set: SetEdits; duration: number }) {
+  const ai = useAiAudio();
+  const e = clip.edits;
+  const [prompt, setPrompt] = useState(MOODS[0]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  if (!ai?.enabled) return null;
+
+  async function compose() {
+    setBusy(true);
+    setError(null);
+    const r = await fetch("/api/ai/music", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ prompt, seconds: Math.min(60, Math.max(10, Math.ceil(duration))) }) }).catch(() => null);
+    const j = (await r?.json().catch(() => null)) as { url?: string; error?: string } | null;
+    setBusy(false);
+    if (!r?.ok || !j?.url) return setError(j?.error ?? "Não foi possível gerar a trilha.");
+    set({ music: { ...e.music, track: null, url: j.url, label: prompt } });
+  }
+
+  return (
+    <Section title="Trilha original com IA" hint="A ElevenLabs compõe uma música exclusiva, sem direitos autorais, no clima do corte">
+      <div className="flex flex-wrap gap-1.5">
+        {MOODS.map((m) => (
+          <button key={m} type="button" onClick={() => setPrompt(m)} className={cn("chip cursor-pointer text-[11px]", prompt === m && "border-transparent bg-ink text-bg")}>
+            {m}
+          </button>
+        ))}
+      </div>
+      <input value={prompt} onChange={(ev) => setPrompt(ev.target.value)} className="input mt-2 text-sm" maxLength={200} />
+      <button type="button" onClick={compose} disabled={busy} className="btn btn-soft btn-sm mt-2 w-full">
+        <WaveSine className="size-4" /> {busy ? "Compondo (até 1 min)…" : "Compor trilha"}
+      </button>
+      {e.music.url && <p className="mt-2 text-[11px] text-mint">Usando a trilha da IA: “{e.music.label}”</p>}
+      {error && <p className="mt-2 text-xs text-danger">{error}</p>}
+    </Section>
   );
 }

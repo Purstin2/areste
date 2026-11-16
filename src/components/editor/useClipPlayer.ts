@@ -133,7 +133,7 @@ export function useClipPlayer({ project, clip, fileUrl, canvas, width, height, f
       } else v.currentTime = next;
     } else {
       setTOut(out);
-      if (!v.muted) void sfx.current?.tick(out, s.clip.edits.sfx, s.sfx);
+      if (!v.muted) void sfx.current?.tick(out, s.cues);
     }
     draw();
     rafRef.current = requestAnimationFrame(tick);

@@ -1,0 +1,30 @@
+import { NextResponse } from "next/server";
+import { put } from "@vercel/blob";
+import { compose, ElevenError } from "@/lib/eleven";
+import { env } from "@/lib/env";
+import { userFolder } from "@/lib/folders";
+import { getSession } from "@/lib/session";
+
+export const maxDuration = 120;
+
+export async function POST(req: Request) {
+  const session = await getSession();
+  if (!session) return NextResponse.json({ error: "Não autenticado" }, { status: 401 });
+  if (!env.elevenKey) return NextResponse.json({ error: "ElevenLabs não configurada" }, { status: 503 });
+  const body = (await req.json().catch(() => null)) as { prompt?: string; seconds?: number } | null;
+  const prompt = String(body?.prompt ?? "").trim().slice(0, 200);
+  if (!prompt) return NextResponse.json({ error: "Descreva o clima da música" }, { status: 400 });
+  const seconds = Math.min(60, Math.max(10, Number(body?.seconds) || 30));
+  try {
+    const audio = await compose(prompt, seconds);
+    if (session.role !== "demo" && env.blobToken) {
+      const blob = await put(`u/${userFolder(session.uid)}/audio/trilha.mp3`, new Blob([audio], { type: "audio/mpeg" }), { access: "public", addRandomSuffix: true, contentType: "audio/mpeg" });
+      return NextResponse.json({ url: blob.url });
+    }
+    return NextResponse.json({ url: `data:audio/mpeg;base64,${Buffer.from(audio).toString("base64")}` });
+  } catch (err) {
+    const status = err instanceof ElevenError ? err.status : 502;
+    const msg = err instanceof Error ? err.message : "Falha na trilha";
+    return NextResponse.json({ error: status === 402 || status === 403 ? `A ElevenLabs recusou: ${msg} (a geração de música exige plano pago)` : msg }, { status: status >= 400 ? status : 502 });
+  }
+}

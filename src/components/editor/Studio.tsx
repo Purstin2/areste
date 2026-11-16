@@ -261,12 +261,13 @@ function StudioInner({
   const musicRef = useRef<HTMLAudioElement | null>(null);
   useEffect(() => {
     const id = clip.edits.music.track;
+    const remote = clip.edits.music.url;
     musicRef.current?.pause();
     musicRef.current = null;
-    if (!id) return;
+    if (!id && !remote) return;
     let alive = true;
     let url = "";
-    musicPreviewUrl(id, duration + 1).then((u) => {
+    musicPreviewUrl(id ?? "", duration + 1, remote).then((u) => {
       if (!alive) return URL.revokeObjectURL(u);
       url = u;
       const a = new Audio(u);
@@ -276,9 +277,30 @@ function StudioInner({
     return () => {
       alive = false;
       musicRef.current?.pause();
-      if (url) URL.revokeObjectURL(url);
+      if (url && url.startsWith("blob:")) URL.revokeObjectURL(url);
     };
-  }, [clip.edits.music.track, duration]);
+  }, [clip.edits.music.track, clip.edits.music.url, duration]);
+
+  // ---------- AI narration preview (first seconds), original audio dips under it ----------
+  const voiceRef = useRef<HTMLAudioElement | null>(null);
+  useEffect(() => {
+    voiceRef.current?.pause();
+    voiceRef.current = clip.edits.voice?.url ? new Audio(clip.edits.voice.url) : null;
+    return () => voiceRef.current?.pause();
+  }, [clip.edits.voice?.url]);
+  useEffect(() => {
+    const a = voiceRef.current;
+    const v = video.current;
+    const vo = clip.edits.voice;
+    const speaking = !!a && !!vo && playing && !muted && tOut < vo.duration;
+    if (v) v.volume = speaking ? 0.3 : 1;
+    if (!a || !vo) return;
+    if (speaking) {
+      a.volume = Math.min(1, vo.volume);
+      if (Math.abs(a.currentTime - tOut) > 0.3) a.currentTime = tOut;
+      if (a.paused) void a.play().catch(() => {});
+    } else if (!a.paused) a.pause();
+  }, [playing, tOut, muted, clip.edits.voice, video]);
 
   useEffect(() => {
     const a = musicRef.current;
@@ -348,7 +370,7 @@ function StudioInner({
   const panel = (
     <>
       {tab === "style" && <StylePanel edits={clip.edits} set={set} />}
-      {tab === "edit" && <EditPanel edits={clip.edits} set={set} />}
+      {tab === "edit" && <EditPanel edits={clip.edits} set={set} plan={scene?.plan} duration={duration} />}
       {tab === "captions" && <CaptionsPanel project={project} clip={clip} scene={scene} set={set} onSeekSource={seekSource} />}
       {tab === "frame" && <FramePanel edits={clip.edits} set={set} hasFaces={project.faces.some((f) => f.t >= clip.start && f.t <= clip.end)} onFormatAll={project.clips.length > 1 ? formatAll : undefined} />}
       {tab === "hook" && <HookPanel project={project} clip={clip} set={set} aiEnabled={aiEnabled} />}

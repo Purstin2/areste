@@ -1,5 +1,9 @@
 import { drawBackground, type BackgroundId } from "./backgrounds";
 import { captionWords, emojiFor, paginate, styleById, type CaptionFont, type CaptionPage, type CaptionStyle } from "./captions";
+import { planEdit, shotAt, type Cue, type EditPlan, type Overlay } from "./director";
+import { faceSizePath, faceYPath } from "./face";
+import { trackBpm } from "./music";
+import { eventsFor } from "./sfx";
 import { buildTimeline, type Timeline } from "./timing";
 import type { Clip, FilterId, Format, Project } from "./types";
 
@@ -20,6 +24,10 @@ export type Scene = {
   emphasis: number[]; // source times of strong words
   cuts: number[]; // output times where a jump cut happens
   sfx: SfxEvent[];
+  plan: EditPlan | null; // the director's cut (virtual cameras, overlays, sound design)
+  cues: Cue[]; // every sound effect, in output time
+  faceY: (t: number) => number;
+  faceH: (t: number) => number | null;
   scratch?: AnyCanvas; // tiny canvas used for the cheap blur
   noise?: AnyCanvas; // film grain tile
 };
@@ -57,7 +65,7 @@ export function outputSize(format: Format, long = 1920) {
 }
 
 export function buildScene(
-  project: Pick<Project, "words" | "silences" | "retakes" | "fillers" | "settings" | "energy">,
+  project: Pick<Project, "words" | "silences" | "retakes" | "fillers" | "settings" | "energy" | "faces" | "file">,
   clip: Clip,
   cropX: (t: number) => number,
   fonts: Record<CaptionFont, string>,
@@ -94,7 +102,23 @@ export function buildScene(
   }
   sfx.sort((a, b) => a.t - b.t);
 
-  return { clip, timeline, pages, cropX, fonts, emphasis, cuts, sfx };
+  const e = clip.edits;
+  const hasFace = project.faces.some((f) => f.t >= clip.start - 1 && f.t <= clip.end + 1);
+  const plan = e.multicam
+    ? planEdit({
+        timeline,
+        words,
+        pages,
+        edits: e,
+        energy: project.energy,
+        hasFace: hasFace && e.reframe !== "center",
+        wideOut: e.format === "16:9" || e.format === "1:1",
+        bpm: e.music.url ? (e.music.bpm ?? null) : trackBpm(e.music.track),
+        seed: e.seed ?? 7,
+      })
+    : null;
+  const cues = plan ? plan.cues : eventsFor(e.sfx, sfx);
+  return { clip, timeline, pages, cropX, fonts, emphasis, cuts, sfx, plan, cues, faceY: faceYPath(project.faces), faceH: faceSizePath(project.faces) };
 }
 
 // ---------------------------------------------------------------- helpers
@@ -218,6 +242,13 @@ function cameraZoom(scene: Scene, tSrc: number, tOut: number, pageIdx: number) {
 }
 
 function transitionState(scene: Scene, tOut: number) {
+  if (scene.plan) {
+    const { shot, index } = shotAt(scene.plan, tOut);
+    if (!shot || shot.enter === "none" || shot.t0 <= 0) return null;
+    const win = shot.enter === "fade" ? 0.14 : shot.enter === "glitch" ? 0.16 : 0.2;
+    const d = tOut - shot.t0;
+    return d >= 0 && d < win ? { kind: shot.enter, p: d / win, i: index } : null;
+  }
   const kind = scene.clip.edits.transition;
   if (kind === "none") return null;
   const win = kind === "fade" ? 0.14 : kind === "glitch" ? 0.16 : 0.2;
@@ -243,8 +274,10 @@ export function drawFrame(ctx: Ctx2D, W: number, H: number, src: CanvasImageSour
   ctx.fillRect(0, 0, W, H);
 
   const tr = transitionState(scene, tOut);
-  let zoom = cameraZoom(scene, tSrc, tOut, idx);
-  let offsetX = 0;
+  const cam = scene.plan ? planCamera(scene, tOut, tSrc, H > W) : null;
+  let zoom = cam ? cam.zoom : cameraZoom(scene, tSrc, tOut, idx);
+  let offsetX = cam ? cam.shakeX * W : 0;
+  let offsetY = cam ? cam.shakeY * H : 0;
   let blur = 0;
   if (tr?.kind === "zoom") {
     zoom *= 1 + 0.22 * (1 - easeOut(tr.p));
@@ -253,14 +286,34 @@ export function drawFrame(ctx: Ctx2D, W: number, H: number, src: CanvasImageSour
     offsetX = W * 0.32 * Math.pow(1 - tr.p, 2) * (tr.i % 2 ? -1 : 1);
     blur = 8 * (1 - tr.p);
   }
-  const cx = e.reframe === "manual" ? e.manualX : e.reframe === "auto" ? scene.cropX(tSrc) : 0.5;
+  const faceX = e.reframe === "manual" ? e.manualX : e.reframe === "auto" ? scene.cropX(tSrc) : 0.5;
+  let cx = faceX;
+  let cy = 0.46;
+  let cwFrac = 1;
+  let chFrac = 1;
+  if (src && srcW && srcH) {
+    // size of the crop, to place the face where each framing wants it
+    const aspect = W / H;
+    let ch = srcH / zoom;
+    let cw = ch * aspect;
+    if (cw > srcW / zoom) {
+      cw = srcW / zoom;
+      ch = cw / aspect;
+    }
+    cwFrac = cw / srcW;
+    chFrac = ch / srcH;
+    if (cam) {
+      cx = faceX - cam.dx * cwFrac;
+      if (e.reframe === "auto" && zoom > 1.05) cy = scene.faceY(tSrc) + 0.08 * chFrac;
+    }
+  }
 
   if (src && srcW && srcH) {
     const css = FILTERS[e.filter]?.css ?? "none";
     const f = [css !== "none" ? css : "", blur > 0.3 ? `blur(${blur.toFixed(1)}px)` : ""].filter(Boolean).join(" ");
     if ("filter" in ctx) ctx.filter = f || "none";
     ctx.save();
-    ctx.translate(offsetX, 0);
+    ctx.translate(offsetX, offsetY);
     if (e.layout === "blur") {
       drawBlurred(ctx, scene, src, srcW, srcH, 0, 0, W, H);
       // fit the whole picture: a band on vertical frames, pillars on wide ones
@@ -276,7 +329,7 @@ export function drawFrame(ctx: Ctx2D, W: number, H: number, src: CanvasImageSour
       ctx.fillStyle = "rgba(255,255,255,0.9)";
       ctx.fillRect(0, H / 2 - 2, W, 4);
     } else {
-      drawSource(ctx, src, srcW, srcH, 0, 0, W, H, cx, zoom, 0.46);
+      drawSource(ctx, src, srcW, srcH, 0, 0, W, H, cx, zoom, cy);
     }
     ctx.restore();
     if ("filter" in ctx) ctx.filter = "none";
@@ -303,7 +356,23 @@ export function drawFrame(ctx: Ctx2D, W: number, H: number, src: CanvasImageSour
   if (e.grain) drawGrain(ctx, W, H, scene, tOut);
 
   const base = Math.min(W, H);
-  if (page) drawCaption(ctx, W, H, base, page, tSrc, scene);
+  const active = scene.plan ? scene.plan.overlays.filter((o) => tOut >= o.t0 && tOut <= o.t1) : [];
+  const card = active.find((o) => o.kind === "emphasis");
+  for (const o of active) {
+    if (o.kind === "flash") {
+      const p = (tOut - o.t0) / (o.t1 - o.t0);
+      ctx.fillStyle = `rgba(255,255,255,${(0.75 * (1 - p)).toFixed(3)})`;
+      ctx.fillRect(0, 0, W, H);
+    }
+  }
+  // where the face is on the output frame (emojis sit next to it)
+  const faceOutX = clamp01((faceX - (cx - cwFrac / 2)) / Math.max(0.01, cwFrac));
+  if (card) drawEmphasis(ctx, W, H, base, card, tOut, scene);
+  else if (page) drawCaption(ctx, W, H, base, page, tSrc, scene);
+  for (const o of active) {
+    if (o.kind === "badge") drawBadge(ctx, W, H, base, o, tOut, scene);
+    else if (o.kind === "emoji") drawEmoji(ctx, W, H, base, o, tOut, faceOutX);
+  }
   const ov = overlayTimes(timeline.duration);
   if (e.showHookTitle && e.hookTitle && tOut < ov.hookEnd) drawHookTitle(ctx, W, H, base, e.hookTitle, tOut, scene, ov.hookEnd);
   if (e.cta.enabled && e.cta.text && ov.ctaStart !== null && tOut > ov.ctaStart) drawCta(ctx, W, H, base, e.cta.text, tOut - ov.ctaStart, scene, e.cta.style);
@@ -357,6 +426,158 @@ function drawGrain(ctx: Ctx2D, W: number, H: number, scene: Scene, t: number) {
   ctx.save();
   ctx.globalCompositeOperation = "overlay";
   for (let x = -ox; x < W; x += 160) for (let y = -oy; y < H; y += 160) ctx.drawImage(scene.noise, x, y);
+  ctx.restore();
+}
+
+// ---------------------------------------------------------------- director
+
+function planCamera(scene: Scene, tOut: number, tSrc: number, vertical: boolean) {
+  const e = scene.clip.edits;
+  const { shot } = shotAt(scene.plan!, tOut);
+  const local = tOut - shot.t0;
+  let zoom = shot.zoom;
+  // the source itself is a wide shot (small face): never show the empty stage
+  const fh = e.reframe === "auto" ? scene.faceH(tSrc) : null;
+  if (fh !== null && fh < 0.14) zoom = Math.max(zoom, Math.min(vertical ? 2.2 : 1.8, 1 + (0.14 - fh) * 9));
+  // calm pace: the camera breathes inside long shots
+  if (e.pace === "calmo") zoom *= 1 + 0.035 * clamp01(local / Math.max(2, shot.t1 - shot.t0));
+  // punch-in: a short overshoot sells the hit
+  let shakeX = 0;
+  let shakeY = 0;
+  if (shot.punch && local < 0.22) {
+    zoom *= 1 + 0.05 * (1 - easeOut(local / 0.22));
+    if (e.pace !== "calmo") {
+      const k = 1 - local / 0.22;
+      shakeX = (hash(tOut * 91) - 0.5) * 0.016 * k;
+      shakeY = (hash(tOut * 57) - 0.5) * 0.012 * k;
+    }
+  }
+  return { zoom, dx: shot.dx, shakeX, shakeY };
+}
+
+function accentOf(scene: Scene) {
+  const st = styleById(scene.clip.edits.captionStyle);
+  return st.keyword ?? (st.active.kind === "color" || st.active.kind === "box" || st.active.kind === "marker" ? st.active.color : "#FFD447");
+}
+
+function fitFont(ctx: Ctx2D, text: string, weightFamily: (s: number) => string, size: number, maxW: number) {
+  let s = size;
+  ctx.font = weightFamily(s);
+  while (s > 10 && ctx.measureText(text).width > maxW) {
+    s *= 0.92;
+    ctx.font = weightFamily(s);
+  }
+  return s;
+}
+
+/** DOAC-style kinetic phrase: small words around one huge word. */
+function drawEmphasis(ctx: Ctx2D, W: number, H: number, base: number, o: Extract<Overlay, { kind: "emphasis" }>, t: number, scene: Scene) {
+  const local = t - o.t0;
+  const out = o.t1 - t;
+  const alpha = Math.min(1, local / 0.08, out / 0.15);
+  if (alpha <= 0) return;
+  const accent = o.money ? "#5FE08A" : accentOf(scene);
+  const big = (s: number) => `400 ${Math.round(s)}px ${scene.fonts.anton || "sans-serif"}`;
+  const small = (s: number) => `800 ${Math.round(s)}px ${scene.fonts.montserrat || "sans-serif"}`;
+  const maxW = W * (W > H ? 0.62 : 0.84);
+  ctx.save();
+  ctx.globalAlpha = alpha * 0.32;
+  ctx.fillStyle = "#000";
+  ctx.fillRect(0, 0, W, H);
+  ctx.globalAlpha = alpha;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  const rows = o.lines.map((l) => {
+    const text = l.text.toLocaleUpperCase("pt-BR");
+    const size = l.big ? fitFont(ctx, text, big, base * (W > H ? 0.2 : 0.24), maxW) : fitFont(ctx, text, small, base * 0.07, maxW);
+    return { ...l, text, size };
+  });
+  const gap = base * 0.012;
+  const total = rows.reduce((s, r) => s + r.size * (r.big ? 0.98 : 1.15) + gap, -gap);
+  let y = scene.clip.edits.captionY * H - total / 2;
+  rows.forEach((r, i) => {
+    const h = r.size * (r.big ? 0.98 : 1.15);
+    const cyRow = y + h / 2;
+    ctx.save();
+    if (r.big) {
+      const p = easeBack(local / 0.22);
+      const sc = 1.55 - 0.55 * p;
+      ctx.translate(W / 2, cyRow);
+      ctx.rotate(((-3 + 3 * clamp01(local / 0.3)) * Math.PI) / 180);
+      ctx.scale(sc, sc);
+      ctx.font = big(r.size);
+      ctx.lineJoin = "round";
+      ctx.lineWidth = r.size * 0.08;
+      ctx.strokeStyle = "rgba(0,0,0,0.85)";
+      ctx.strokeText(r.text, 0, 0);
+      ctx.fillStyle = accent;
+      ctx.fillText(r.text, 0, 0);
+    } else {
+      const slide = (1 - easeOut((local - i * 0.05) / 0.2)) * base * 0.05 * (i === 0 ? -1 : 1);
+      ctx.font = small(r.size);
+      ctx.lineJoin = "round";
+      ctx.lineWidth = r.size * 0.16;
+      ctx.strokeStyle = "rgba(0,0,0,0.8)";
+      ctx.strokeText(r.text, W / 2, cyRow + slide);
+      ctx.fillStyle = "#ffffff";
+      ctx.fillText(r.text, W / 2, cyRow + slide);
+    }
+    ctx.restore();
+    y += h + gap;
+  });
+  ctx.restore();
+}
+
+/** List number, MKBHD-style: a round badge that pops in. */
+function drawBadge(ctx: Ctx2D, W: number, H: number, base: number, o: Extract<Overlay, { kind: "badge" }>, t: number, scene: Scene) {
+  const local = t - o.t0;
+  const out = o.t1 - t;
+  const p = easeBack(local / 0.25);
+  const alpha = Math.min(1, out / 0.2);
+  const r = base * 0.085;
+  const x = W * 0.16;
+  const y = H * (W > H ? 0.2 : 0.16);
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.translate(x, y);
+  ctx.scale(Math.max(0.01, p), Math.max(0.01, p));
+  ctx.shadowColor = "rgba(0,0,0,0.45)";
+  ctx.shadowBlur = r * 0.5;
+  ctx.fillStyle = accentOf(scene);
+  ctx.beginPath();
+  ctx.arc(0, 0, r, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.shadowColor = "transparent";
+  ctx.lineWidth = r * 0.12;
+  ctx.strokeStyle = "#ffffff";
+  ctx.stroke();
+  ctx.fillStyle = "#120d07";
+  ctx.font = `400 ${Math.round(r * 1.25)}px ${scene.fonts.anton || "sans-serif"}`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(`#${o.text}`, 0, r * 0.06);
+  ctx.restore();
+}
+
+function drawEmoji(ctx: Ctx2D, W: number, H: number, base: number, o: Extract<Overlay, { kind: "emoji" }>, t: number, faceOutX: number) {
+  const local = t - o.t0;
+  const out = o.t1 - t;
+  const p = easeBack(local / 0.28);
+  const alpha = Math.min(1, out / 0.2);
+  const size = base * 0.15;
+  const x = Math.min(W * 0.85, Math.max(W * 0.15, faceOutX * W + o.side * W * 0.24));
+  const y = H * 0.3 - local * base * 0.02;
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.translate(x, y);
+  ctx.rotate(Math.sin(local * 9) * 0.12 * (1 - clamp01(local / 0.8)) + o.side * 0.12);
+  ctx.scale(Math.max(0.01, p), Math.max(0.01, p));
+  ctx.font = `${Math.round(size)}px "Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.shadowColor = "rgba(0,0,0,0.35)";
+  ctx.shadowBlur = size * 0.2;
+  ctx.fillText(o.char, 0, 0);
   ctx.restore();
 }
 
@@ -614,7 +835,52 @@ function drawHookTitle(ctx: Ctx2D, W: number, H: number, base: number, text: str
   ctx.textBaseline = "middle";
   ctx.textAlign = "center";
 
-  if (kind === "banner") {
+  if (kind === "label") {
+    // tight red label in the middle of the frame (talk-show clip style)
+    ctx.font = font(800, size * 0.82);
+    const lines = wrap(ctx, text.toLocaleUpperCase("pt-BR"), W * 0.74, 2);
+    const lh = size * 0.98;
+    const widest = Math.max(...lines.map((l) => ctx.measureText(l).width));
+    const bw = widest + size * 0.7;
+    const bh = lines.length * lh + size * 0.42;
+    const cy = H * (W > H ? 0.3 : 0.4);
+    const sc = 0.7 + 0.3 * easeBack(t / 0.3);
+    ctx.translate(W / 2, cy);
+    ctx.scale(sc, sc);
+    ctx.shadowColor = "rgba(0,0,0,0.45)";
+    ctx.shadowBlur = size * 0.4;
+    ctx.fillStyle = "#E3262C";
+    roundRect(ctx, -bw / 2, -bh / 2, bw, bh, size * 0.16);
+    ctx.fill();
+    ctx.shadowColor = "transparent";
+    ctx.fillStyle = "#ffffff";
+    lines.forEach((l, i) => ctx.fillText(`${i === 0 ? "“" : ""}${l}${i === lines.length - 1 ? "”" : ""}`, 0, -bh / 2 + size * 0.21 + lh / 2 + i * lh));
+  } else if (kind === "headline") {
+    // breaking-news card at the top
+    ctx.font = font(800, size * 0.78);
+    const lines = wrap(ctx, text, W * 0.76, 3);
+    const lh = size * 0.98;
+    const bw = W * 0.86;
+    const bh = lines.length * lh + size * 0.9;
+    const x0 = (W - bw) / 2;
+    const y0 = H * 0.1 - (1 - inP) * size * 1.5;
+    ctx.shadowColor = "rgba(0,0,0,0.4)";
+    ctx.shadowBlur = size * 0.5;
+    ctx.fillStyle = "#ffffff";
+    roundRect(ctx, x0, y0, bw, bh, size * 0.18);
+    ctx.fill();
+    ctx.shadowColor = "transparent";
+    ctx.fillStyle = "#E3262C";
+    roundRect(ctx, x0 + size * 0.35, y0 - size * 0.32, size * 2.4, size * 0.62, size * 0.12);
+    ctx.fill();
+    ctx.fillStyle = "#ffffff";
+    ctx.font = font(800, size * 0.36);
+    ctx.fillText("ATENÇÃO", x0 + size * 0.35 + size * 1.2, y0 - size * 0.01);
+    ctx.fillStyle = "#111111";
+    ctx.font = font(800, size * 0.78);
+    ctx.textAlign = "left";
+    lines.forEach((l, i) => ctx.fillText(l, x0 + size * 0.45, y0 + size * 0.5 + lh / 2 + i * lh));
+  } else if (kind === "banner") {
     ctx.font = font(800, size * 0.9);
     const lines = wrap(ctx, text.toLocaleUpperCase("pt-BR"), W * 0.84, 2);
     const lh = size * 1.1;
