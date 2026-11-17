@@ -4,14 +4,17 @@ import { cn } from "@/lib/utils";
 
 /** Each plan opens its own Cakto checkout (its own price). */
 export function PlansGrid({ current }: { current?: PlanId }) {
-  const order: PlanId[] = ["criador", "pro", "agencia"];
-  const rank = current ? order.indexOf(current) : -1;
+  const labels: Record<PlanId, string> = {
+    criador: "ASSINAR BÁSICO",
+    pro: "ASSINAR PREMIUM",
+    agencia: "ASSINAR VIP",
+  };
   return (
     <div className="grid gap-4 lg:grid-cols-3">
       {PLANS.map((p) => {
         const isCurrent = current === p.id;
         const highlight = Boolean(p.highlight);
-        const label = !current ? "Assinar pela Cakto" : order.indexOf(p.id) > rank ? "Fazer upgrade" : "Mudar para este plano";
+        const label = labels[p.id];
         return (
           <div
             key={p.id}
@@ -48,7 +51,7 @@ export function PlansGrid({ current }: { current?: PlanId }) {
               <span className="btn btn-soft mt-6 w-full">Seu plano atual</span>
             ) : p.checkout ? (
               <a href={p.checkout} target="_blank" rel="noopener" className={cn("btn mt-6 w-full", highlight ? "btn-primary" : "btn-ghost")}>
-                {label} · R$ {p.price}
+                {label}
               </a>
             ) : (
               <span className="btn btn-soft mt-6 w-full opacity-60">Checkout não configurado</span>
